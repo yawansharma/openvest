@@ -45,3 +45,11 @@
   Reliability: speech helper is never respawned from the main process (fork after NPU init hangs the NPU) -> main exits and systemd restarts; unit uses KillMode=mixed.
 - OpenVest guide (docs/OPENVEST_PLAN.md): added nav/selftest.py, nav/sound.py (ITD/ILD spatial beeps), watchdog (vision lost <0.5 s measured 0.23-0.42 s with fake blind;
   depth-quality, thermal/undervolt/low-fps warnings; hazards suppressed while lens covered), noise-aware thresholds (sigma_h = 0.015 r + 0.01; obstacle > 0.15 + 2.5 sigma_h).
+- Evaluation dashboard (nav/dashboard.py, served by nav/app.py on :8080): live raw L/R, depth map, decision overlay (red = counted as obstacle), zone bars vs thresholds,
+  top-down view, objects, floor hazards, per-stage timing + frame age, active sounds table, decision/command log, mute / speech-level / levelling / sound-audition buttons.
+  Streams are only rendered/encoded while a viewer is connected. JS checked with node against live /status (no errors).
+- Guide ch.9 sonification replaces spoken hazard alerts: nav/arbiter.py (weights, <=3 cues, alarm >=0.75 severity with hysteresis, 0.6 s hold, identity = kind + 20 deg bucket,
+  sparse speech only at speech level 1) + nav/audio_daemon.py (one process mixing spatial cues + speech into ONE pw-cat stream, ITD/ILD panning, beeps duck 35% under speech,
+  cues expire after 0.8 s without updates = fail-safe, system triple-pulse driven by the watchdog). Replaces speech_daemon.py. pw-cat needs --raw.
+  Verified offline: beep rates match design, L/R levels correct, stale cues silent. NOT verified by ear: earbuds were disconnected (audio went to the Dummy sink).
+- Measured: ~6.5 fps, frame age at decision ~175 ms (guide target < 150 ms, plus Bluetooth latency ~150-250 ms); depth ~90 ms, projection ~24 ms, cue extraction ~13 ms.

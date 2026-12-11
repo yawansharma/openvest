@@ -6,7 +6,11 @@ It has only been tried indoors, with sighted testers. See `docs/OPENVEST_PLAN.md
 
 ## What it does
 Stereo depth (SGBM on a Pi 5) + YOLOv8s on the Hailo NPU -> obstacle zones, object callouts, steps/drops/stairs (after self-levelling),
-spoken alerts (espeak-ng) over PipeWire/Bluetooth, fail-safe messages ("Vision lost", "Depth unreliable", heat/power warnings).
+spatial hazard sounds (guide ch.9: obstacle beeps, drop/head-height chirps, stereo-positioned, one mixed low-latency PipeWire stream; words only for system messages, optional sparse speech), fail-safe messages ("Vision lost", "Depth unreliable", heat/power warnings).
+
+## Live evaluation dashboard
+`http://<pi>.local:8080` shows the raw cameras, depth map, decision overlay, zone distances vs thresholds, top-down view, active sounds, a decision/command log, per-stage timings and test buttons for every sound.
+`python3 tools/pmic_sample.py SECONDS` samples power (see `docs/POWER.md`).
 
 ## Set up a new Pi 5
     ./scripts/run_all.sh && sudo reboot            # packages + camera overlays

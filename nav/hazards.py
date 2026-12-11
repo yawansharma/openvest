@@ -40,9 +40,57 @@ class Geometry:
         return z * c - y * s, x, self.cam_height - (z * s + y * c)   # F, X, height
 
 
-def analyse_zones(depth, geo):
+def obstacle_mask(depth, geo, proj=None):
+    """Pixels the zone logic counts as obstacle (for the evaluation overlay)."""
+    F, X, Hh = proj if proj is not None else geo.project(depth)
+    return (np.isfinite(F) & (F > 0.3) & (F < MAX_RANGE) & (Hh > OBST_BASE + OBST_SIGMAS * sigma_h(F)) & (Hh < H_MAX)
+            & (np.abs(X) < PATH_HALF_WIDTH + SIDE_WIDTH))
+
+
+def ramp(d, near, far):
+    """Severity 1.0 at <= near metres, 0.0 at >= far metres (guide 6.4)."""
+    return float(np.clip((far - d) / (far - near), 0.0, 1.0))
+
+
+def analyse_cues(depth, geo, proj=None):
+    """Nearest obstacle cluster per zone -> cues dict(kind, az, dist, sev). kind = obstacle | overhead (guide 6.4)."""
+    F, X, Hh = proj if proj is not None else geo.project(depth)
+    ok = np.isfinite(F) & (F > 0.3) & (F < MAX_RANGE) & (Hh > OBST_BASE + OBST_SIGMAS * sigma_h(F)) & (Hh < H_MAX)
+    zones = {"left": (-PATH_HALF_WIDTH - SIDE_WIDTH, -PATH_HALF_WIDTH), "ahead": (-PATH_HALF_WIDTH, PATH_HALF_WIDTH),
+             "right": (PATH_HALF_WIDTH, PATH_HALF_WIDTH + SIDE_WIDTH)}
+    cues = []
+    for name, (a, b) in zones.items():
+        m = ok & (X >= a) & (X < b)
+        if m.sum() < MIN_POINTS: continue
+        f, x, hh = F[m], X[m], Hh[m]
+        sel = f <= np.percentile(f, 3) + 0.5                          # nearest cluster: within 0.5 m of the 3rd-percentile range
+        if sel.sum() < max(25, MIN_POINTS // 3): continue
+        d = float(np.median(f[sel])); az = math.degrees(math.atan2(float(np.median(x[sel])), d))
+        hs = hh[sel]
+        overhead = float(np.percentile(hs, 5)) > 0.5 and float((hs < 0.6).mean()) < 0.3 and d >= 1.8   # inside 1.8 m everything is an obstacle
+        sev = ramp(d, 1.5, 3.0) if name == "ahead" else ramp(d, 1.0, 2.5)
+        cues.append({"kind": "overhead" if overhead else "obstacle", "az": az, "dist": d, "sev": sev, "zone": name})
+    return cues
+
+
+def floor_cues(floor):
+    """Floor analysis (nav/floor.py) -> cues. Drops use thresholds 0.5 m longer than obstacles (guide 6.5)."""
+    cues = []
+    if not floor: return cues
+    if floor.get("drop"): cues.append({"kind": "drop", "az": 0.0, "dist": float(floor["drop"][0]), "sev": ramp(floor["drop"][0], 2.0, 3.5), "zone": "ahead"})
+    if floor.get("step_up"): cues.append({"kind": "obstacle", "az": 0.0, "dist": float(floor["step_up"][0]), "sev": ramp(floor["step_up"][0], 1.0, 2.5), "zone": "ahead", "note": "step"})
+    return cues
+
+
+def thresholds():
+    return {"stop_m": 1.875, "warn_m": 3.0, "side_m": 1.375, "alarm_severity": 0.75, "obj_range_m": OBJ_RANGE, "static_range_m": STATIC_RANGE,
+            "path_half_width_m": PATH_HALF_WIDTH, "side_width_m": SIDE_WIDTH, "obstacle_base_m": OBST_BASE, "sigmas": OBST_SIGMAS,
+            "noise_k": NOISE_K, "h_max_m": H_MAX, "min_points": MIN_POINTS}
+
+
+def analyse_zones(depth, geo, proj=None):
     """-> dict zone -> nearest obstacle distance in metres or None, for left/ahead/right."""
-    F, X, Hh = geo.project(depth)
+    F, X, Hh = proj if proj is not None else geo.project(depth)
     ok = np.isfinite(F) & (F > 0.3) & (F < MAX_RANGE) & (Hh > OBST_BASE + OBST_SIGMAS * sigma_h(F)) & (Hh < H_MAX)
     zones = {"left": (-PATH_HALF_WIDTH - SIDE_WIDTH, -PATH_HALF_WIDTH), "ahead": (-PATH_HALF_WIDTH, PATH_HALF_WIDTH),
              "right": (PATH_HALF_WIDTH, PATH_HALF_WIDTH + SIDE_WIDTH)}
@@ -82,6 +130,7 @@ class AlertPolicy:
     def __init__(self):
         self.hist = {z: collections.deque(maxlen=3) for z in ("left", "ahead", "right")}
         self.last = {}   # key -> (time, distance)
+        self.smoothed = {}
         self.fhist = {k: collections.deque(maxlen=3) for k in ("drop", "step_up", "stairs")}
 
     def _smooth(self, zone, d):
@@ -113,6 +162,7 @@ class AlertPolicy:
             elif u is not None and u < 2.5 and self._due("floor:step", now, 4.0):
                 msgs.append((1, "step", f"Step up ahead, {say_dist(u)}"))
         z = {k: self._smooth(k, v) for k, v in zones.items()}
+        self.smoothed = z
         a = z["ahead"]
         if a is not None and a < STOP_DIST:
             if self._due("stop", now, 1.5):

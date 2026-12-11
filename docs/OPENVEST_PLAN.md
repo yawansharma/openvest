@@ -24,5 +24,5 @@ the guide's plan is applied to our own implementation in `nav/`. Hardware differ
 
 ## Perception/Audio chapters
 6.3 noise-aware thresholds DONE | 6.5 drop-off statistics DONE (simplified) | 6.7 free-space profile TODO | 7 tracking + time-to-collision TODO
-9 arbiter + spatial beeps: sound.py renderer DONE, arbiter/sonification TODO | 10-12 GNSS/OSM routing/fusion: BLOCKED (needs GNSS+IMU hardware, destination entry, Google Maps key decision)
+9 arbiter + spatial sonification: DONE in software (nav/arbiter.py, nav/audio_daemon.py); needs listening tests with real users/bone-conduction headset; route beacon N/A; moving-object cue needs ch.7 tracking | 10-12 GNSS/OSM routing/fusion: BLOCKED (needs GNSS+IMU hardware, destination entry, Google Maps key decision)
 16 measurement (latency) TODO | 17 staged user trials: HUMAN process (O&M specialist, consent) - not automatable

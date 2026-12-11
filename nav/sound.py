@@ -17,6 +17,17 @@ def _tone(freq, dur, kind="beep"):
     return (y * env / max(1e-9, np.abs(y).max())).astype(np.float32)
 
 
+def spatial_pcm(freq=800, dur=0.15, azimuth_deg=0.0, kind="beep"):
+    """Float32 stereo (N,2), unit amplitude. azimuth: 0 ahead, -90 full left, +90 full right (ITD + ILD + head shadow)."""
+    mono = _tone(freq, dur, kind)
+    th = math.radians(max(-90, min(90, azimuth_deg))); s = abs(math.sin(th))
+    delay = int(round(HEAD_R / C * (abs(th) + s) * SR))
+    k = np.exp(-np.arange(48) / 12.0); far = np.convolve(mono, k / k.sum(), "same") if s > 0.05 else mono
+    far = np.concatenate([np.zeros(delay, np.float32), far])[:len(mono)] * (10 ** (-7 * s / 20))
+    left, right = (far, mono) if th > 0 else (mono, far)
+    return np.stack([left, right], 1).astype(np.float32)
+
+
 def spatial_wav(freq=800, dur=0.15, azimuth_deg=0.0, gain=0.6, kind="beep"):
     """azimuth: 0 ahead, -90 full left, +90 full right."""
     mono = _tone(freq, dur, kind) * gain

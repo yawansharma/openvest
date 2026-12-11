@@ -46,9 +46,9 @@ def fit_ground(depth, sd, rows=(0.55, 1.0), max_z=4.0, iters=300, thresh=0.04, s
             "roll_deg": round(math.degrees(math.atan2(n[0], n[1])), 1), "inlier_frac": round(best_in / len(P), 2)}
 
 
-def analyse_floor(depth, geo, bin_m=0.25, f_range=(0.7, 3.2)):
+def analyse_floor(depth, geo, bin_m=0.25, f_range=(0.7, 3.2), proj=None):
     """-> dict(step_up=(dist,height)|None, drop=(dist,depth_below)|None, stairs=bool) along the walking corridor."""
-    F, X, Hh = geo.project(depth)
+    F, X, Hh = proj if proj is not None else geo.project(depth)
     ok = np.isfinite(F) & (np.abs(X) < PATH_HALF) & (F > f_range[0]) & (F < f_range[1]) & (Hh > -1.2) & (Hh < 1.0)
     out = {"step_up": None, "drop": None, "stairs": False}
     if ok.sum() < 3 * MIN_PTS: return out

@@ -1,0 +1,120 @@
+"""Evaluation dashboard (single self-contained page, no external libraries - works offline on the LAN)."""
+PAGE = r"""<!doctype html><html><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<title>Navigation vest - live evaluation</title>
+<style>
+:root{--bg:#0e1116;--card:#171b22;--line:#2a313c;--tx:#e6e9ee;--dim:#8b95a5;--ok:#35c36a;--warn:#f0b429;--bad:#ef4444;--info:#4da3ff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:13px/1.35 system-ui,Segoe UI,Roboto,sans-serif}
+header{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px 12px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--bg);z-index:5}
+h1{font-size:15px;margin:0 12px 0 0}.chip{padding:2px 9px;border-radius:99px;background:var(--card);border:1px solid var(--line);white-space:nowrap}
+.ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}.dim{color:var(--dim)}
+button{background:var(--card);color:var(--tx);border:1px solid var(--line);border-radius:6px;padding:4px 10px;cursor:pointer}button:hover{border-color:var(--info)}
+main{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:10px;padding:10px}
+@media(max-width:1000px){main{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px}.card h2{font-size:12px;margin:0 0 6px;color:var(--dim);font-weight:600;letter-spacing:.04em;text-transform:uppercase}
+.videos{display:grid;grid-template-columns:1fr 1fr;gap:6px}.videos figure{margin:0}.videos img{width:100%;display:block;background:#000;border-radius:4px;aspect-ratio:656/492}
+figcaption{font-size:11px;color:var(--dim);margin-top:2px}
+#headline{font-size:26px;font-weight:700;padding:8px 10px;border-radius:6px;margin-bottom:6px}
+.h-clear{background:#12301f;color:var(--ok)}.h-caution{background:#3a2d0b;color:var(--warn)}.h-stop{background:#3b1414;color:var(--bad)}.h-lost{background:#3b1414;color:var(--bad)}
+table{border-collapse:collapse;width:100%}td,th{padding:2px 6px;text-align:left;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums}th{color:var(--dim);font-weight:600}
+canvas{width:100%;display:block;background:#0b0e13;border-radius:6px}
+.bar{position:relative;height:18px;background:#0b0e13;border-radius:4px;margin:3px 0 7px}.bar i{position:absolute;left:0;top:0;bottom:0;border-radius:4px}
+.bar b{position:absolute;top:0;bottom:0;width:2px}.bar span{position:absolute;left:6px;top:0;line-height:18px;font-size:11px}
+#log{height:300px;overflow:auto;font-family:ui-monospace,Menlo,monospace;font-size:12px}#log div{padding:1px 4px;border-bottom:1px solid #1e242d}
+.k-cue{color:#c084fc}.k-speak{color:var(--info)}.k-system{color:var(--bad)}.k-info{color:var(--dim)}.k-muted{color:var(--dim);text-decoration:line-through}
+.p0{border-left:3px solid var(--bad)}.p1{border-left:3px solid var(--warn)}.p2{border-left:3px solid #c084fc}.p3{border-left:3px solid var(--info)}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}.mono{font-family:ui-monospace,Menlo,monospace}
+</style></head><body>
+<header><h1>Navigation vest &middot; live evaluation</h1>
+<span class=chip id=cVision>vision</span><span class=chip id=cNpu>npu</span><span class=chip id=cFps>fps</span><span class=chip id=cLat>latency</span>
+<span class=chip id=cTemp>temp</span><span class=chip id=cValid>depth valid</span><span class=chip id=cMount>mount</span>
+<span style="flex:1"></span><button id=bSpeech>Speech: system only</button><button id=bMute>Mute audio</button><button id=bLevel>Level camera</button></header>
+<main>
+<section>
+ <div class=card><h2>What the vest sees (updates live)</h2><div class=videos>
+  <figure><img src="/stream/overlay"><figcaption>DECISION OVERLAY &middot; rectified left + depth tint, <span style="color:#ff5252">red = counted as obstacle</span>, green boxes = NPU detections (label, distance)</figcaption></figure>
+  <figure><img src="/stream/depth"><figcaption>DEPTH MAP &middot; near = warm, far = cool, dark = no depth; lines = matched band</figcaption></figure>
+  <figure><img src="/stream/left"><figcaption>RAW LEFT camera (cam 1, upright)</figcaption></figure>
+  <figure><img src="/stream/right"><figcaption>RAW RIGHT camera (cam 0, upright)</figcaption></figure></div></div>
+ <div class=card style="margin-top:10px"><h2>Decision &amp; command log &mdash; cues started/ended, words spoken, system alerts (newest first)</h2><div id=log></div></div>
+</section>
+<section>
+ <div class=card><div id=headline class=h-clear>CLEAR</div><div id=nowsaying class=dim>last spoken: &ndash;</div></div>
+ <div class=card style="margin-top:10px"><h2>Sounds playing now (guide ch.9 arbiter: max 3 cues, ranked by consequence)</h2><table id=cues></table>
+  <div class=dim style="font-size:11px">obstacle = plain beep 600-1100 Hz &middot; drop = falling chirp &middot; head-height = rising chirp &middot; system = low triple pulse &middot; faster beeps = closer &middot; alarm = 30% faster &middot; left/right = stereo position (ITD+ILD)</div>
+  <div style="margin-top:6px" class=dim>audition (wear the earbuds): <span id=tests></span></div></div>
+ <div class=card style="margin-top:10px"><h2>Zones &mdash; nearest obstacle (smoothed over 3 frames)</h2><div id=zones></div>
+  <div class=dim style="font-size:11px">white tick = STOP / side limit, yellow tick = WARN limit &middot; raw (unsmoothed) value in brackets</div></div>
+ <div class=card style="margin-top:10px"><h2>Top-down view (camera at bottom, 5 m range)</h2><canvas id=radar width=520 height=330></canvas></div>
+ <div class="card" style="margin-top:10px"><h2>Detected objects (NPU + depth)</h2><table id=objs></table>
+  <h2 style="margin-top:8px">Floor hazards</h2><div id=floor class=mono></div></div>
+ <div class="card" style="margin-top:10px"><h2>Pipeline time per frame</h2><canvas id=tbar width=520 height=60></canvas><div id=ttxt class="mono dim" style="font-size:11px"></div>
+  <canvas id=spark width=520 height=150 style="margin-top:6px"></canvas><div class=dim style="font-size:11px">fps (blue) &middot; frame age at decision, ms/10 (orange) &middot; nearest ahead obstacle, m (red)</div></div>
+ <div class="card" style="margin-top:10px"><h2>Thresholds in force</h2><div id=thr class="mono dim" style="font-size:11px"></div></div>
+</section></main>
+<script>
+const $=id=>document.getElementById(id);let lastEv=-1,hist=[],muted=false;
+const col={0:'#ef4444',1:'#f0b429',2:'#c084fc',3:'#4da3ff'};
+function chip(el,txt,cls){el.textContent=txt;el.className='chip '+cls}
+function fmt(v,d=2){return v==null?'-':(+v).toFixed(d)}
+async function tick(){let s;try{s=await (await fetch('/status',{cache:'no-store'})).json()}catch(e){chip($('cVision'),'no connection','bad');return}
+ chip($('cVision'),'vision: '+s.vision,s.vision=='ok'?'ok':'bad');chip($('cNpu'),'NPU '+(s.npu?'on':'OFF'),s.npu?'ok':'bad');
+ chip($('cFps'),s.fps+' fps',s.fps>=6?'ok':'warn');chip($('cLat'),'frame age '+fmt(s.latency_ms,0)+' ms',s.latency_ms<150?'ok':'warn');
+ chip($('cTemp'),s.temp_c+' C',s.temp_c<75?'ok':'bad');chip($('cValid'),'depth valid '+Math.round(s.valid_frac*100)+'%',s.valid_frac>0.1?'ok':'warn');
+ chip($('cMount'),s.mount?('levelled: tilt '+s.mount.pitch_deg+'° h '+s.mount.height_m+' m'):'NOT levelled (floor alerts off)',s.mount?'ok':'warn');
+ muted=s.mute;window.verb=s.verbosity;$('bMute').textContent=muted?'Unmute audio':'Mute audio';$('bSpeech').textContent=s.verbosity?'Speech: sparse hazard words + sounds':'Speech: system only (sounds for hazards)';
+ const h=$('headline');h.textContent=s.headline.text;h.className={clear:'h-clear',caution:'h-caution',stop:'h-stop',lost:'h-lost'}[s.headline.level];
+ // zones
+ let zh='';for(const z of ['left','ahead','right']){const v=s.zones[z],r=s.zones_raw[z],lim=z=='ahead'?s.thr.stop_m:s.thr.side_m,warn=z=='ahead'?s.thr.warn_m:null;
+  const w=v==null?0:Math.max(2,100*(1-Math.min(v,5)/5)),c=v==null?'#35c36a':(v<lim?'#ef4444':(warn&&v<warn?'#f0b429':'#35c36a'));
+  zh+=`<div>${z.toUpperCase()}</div><div class=bar><i style="width:${w}%;background:${c}55"></i><b style="left:${100*(1-lim/5)}%;background:#fff"></b>${warn?`<b style="left:${100*(1-warn/5)}%;background:#f0b429"></b>`:''}<span>${v==null?'clear':fmt(v)+' m'} <span class=dim>(raw ${r==null?'-':fmt(r)})</span></span></div>`}
+ $('zones').innerHTML=zh;
+ // active cues
+ let ct='<tr><th>sound</th><th>direction</th><th>dist</th><th>urgency</th><th>tone</th><th>repeat</th><th>level</th></tr>';
+ for(const c of s.cues){const dir=c.az<-14?'left '+Math.round(-c.az)+'\u00b0':c.az>14?'right '+Math.round(c.az)+'\u00b0':'ahead';
+  ct+=`<tr><td><b>${c.kind}</b></td><td>${dir}</td><td>${fmt(c.dist,1)} m</td><td><div class=bar style="margin:0;height:10px;width:80px"><i style="width:${100*c.urg}%;background:${c.alarm?'#ef4444':'#f0b429'}"></i></div></td><td>${c.tone} ${c.freq} Hz</td><td>every ${fmt(c.period_s,2)} s</td><td class=${c.alarm?'bad':'warn'}>${c.alarm?'ALARM':'warn'}</td></tr>`}
+ $('cues').innerHTML=ct+(s.cues.length?'':'<tr><td colspan=7 class=ok>silence (path clear)</td></tr>');
+ // objects
+ let t='<tr><th>object</th><th>conf</th><th>dist</th><th>bearing</th><th>where</th></tr>';
+ for(const o of s.objects){const w=o.bearing<-14?'left':o.bearing>14?'right':'ahead';t+=`<tr><td>${o.label}</td><td>${fmt(o.score,2)}</td><td>${o.dist==null?'<span class=dim>no depth</span>':fmt(o.dist,1)+' m'}</td><td>${fmt(o.bearing,0)}°</td><td>${w}</td></tr>`}
+ $('objs').innerHTML=t+(s.objects.length?'':'<tr><td colspan=5 class=dim>none</td></tr>');
+ $('floor').innerHTML=typeof s.floor=='string'?'<span class=warn>'+s.floor+'</span>':
+  `drop: ${s.floor.drop?('<span class=bad>'+fmt(s.floor.drop[0],1)+' m, '+fmt(s.floor.drop[1],2)+' m deep</span>'):'none'}<br>step up: ${s.floor.step_up?('<span class=warn>'+fmt(s.floor.step_up[0],1)+' m, '+fmt(s.floor.step_up[1],2)+' m high</span>'):'none'}<br>stairs: ${s.floor.stairs?'<span class=warn>yes</span>':'no'}`;
+ // log
+ for(const e of s.events){if(e.id<=lastEv)continue;lastEv=e.id;const d=document.createElement('div');d.className='p'+(e.pri??3);
+  d.innerHTML=`<span class=dim>${e.t}</span> <span class="k-${e.kind}">[${e.kind}${e.pri!=null?' p'+e.pri:''}]</span> ${e.text} <span class=dim>${e.ctx||''}</span>`;
+  const L=$('log');L.insertBefore(d,L.firstChild);while(L.childNodes.length>300)L.removeChild(L.lastChild);
+  if(e.kind=='speak'||e.kind=='system')$('nowsaying').innerHTML='last spoken: <b>'+e.text+'</b> <span class=dim>('+e.t+')</span>'}
+ // timing
+ const tm=s.timing_ms,order=[['capture_wait','#64748b'],['depth','#f97316'],['zones','#eab308'],['floor','#84cc16'],['policy','#22c55e'],['render','#a855f7']];
+ const c=$('tbar').getContext('2d');c.clearRect(0,0,520,60);let x=0,tot=order.reduce((a,[k])=>a+(tm[k]||0),0),sc=500/Math.max(tot,150);
+ c.font='10px sans-serif';order.forEach(([k,cl],i)=>{const w=(tm[k]||0)*sc;c.fillStyle=cl;c.fillRect(10+x,8,w,22);c.fillStyle='#ddd';c.fillText(k+' '+fmt(tm[k],0),10+x,45+(i%2)*11);x+=w});
+ $('ttxt').textContent=`loop ${fmt(tot,0)} ms | NPU (parallel thread) ${fmt(tm.npu,0)} ms | frame age at decision ${fmt(s.latency_ms,0)} ms (target < 150)`;
+ $('thr').textContent=Object.entries(s.thr).map(([k,v])=>k+'='+v).join('  ');
+ hist.push([s.fps,s.latency_ms/10,s.zones_raw.ahead==null?NaN:s.zones_raw.ahead]);if(hist.length>150)hist.shift();draw(s);
+}
+function draw(s){
+ const c=$('radar').getContext('2d'),W=520,H=330,ox=W/2,oy=H-14,m=(H-30)/5;c.clearRect(0,0,W,H);
+ const P=(x,y)=>[ox+x*m,oy-y*m];c.strokeStyle='#223';c.fillStyle='#667';c.font='10px sans-serif';
+ for(let r=1;r<=5;r++){c.beginPath();c.arc(ox,oy,r*m,Math.PI*1.18,Math.PI*1.82);c.stroke();c.fillText(r+' m',ox+4,oy-r*m+10)}
+ const hw=s.thr.path_half_width_m,sw=s.thr.side_width_m;
+ c.fillStyle='#1b3a2a66';let a=P(-hw,0),b=P(hw,5);c.fillRect(a[0],b[1],b[0]-a[0],a[1]-b[1]);
+ c.fillStyle='#2a2f4a55';a=P(-hw-sw,0);b=P(-hw,5);c.fillRect(a[0],b[1],b[0]-a[0],a[1]-b[1]);a=P(hw,0);b=P(hw+sw,5);c.fillRect(a[0],b[1],b[0]-a[0],a[1]-b[1]);
+ const zx={left:-(hw+sw/2),ahead:0,right:hw+sw/2};
+ for(const z of ['left','ahead','right']){const v=s.zones[z];if(v==null)continue;const lim=z=='ahead'?s.thr.stop_m:s.thr.side_m;
+  c.fillStyle=v<lim?'#ef4444':(z=='ahead'&&v<s.thr.warn_m?'#f0b429':'#35c36a');const p=P(zx[z],v);c.fillRect(p[0]-(z=='ahead'?hw:sw/2)*m,p[1]-2,(z=='ahead'?2*hw:sw)*m,4)}
+ for(const o of s.objects){if(o.dist==null)continue;const th=o.bearing*Math.PI/180,p=P(o.dist*Math.sin(th),o.dist*Math.cos(th));
+  c.fillStyle='#4da3ff';c.beginPath();c.arc(p[0],p[1],5,0,7);c.fill();c.fillStyle='#cde';c.fillText(o.label+' '+fmt(o.dist,1),p[0]+7,p[1]+3)}
+ if(typeof s.floor!='string'){if(s.floor.drop){const p=P(0,s.floor.drop[0]);c.fillStyle='#ef4444';c.fillText('▼ DROP',p[0]+8,p[1])}
+  if(s.floor.step_up){const p=P(0,s.floor.step_up[0]);c.fillStyle='#f0b429';c.fillText('▲ STEP',p[0]+8,p[1])}}
+ c.fillStyle='#fff';c.beginPath();c.moveTo(ox,oy-7);c.lineTo(ox-6,oy+5);c.lineTo(ox+6,oy+5);c.fill();
+ const sp=$('spark').getContext('2d'),w=520,hh=150;sp.clearRect(0,0,w,hh);
+ [[0,'#4da3ff',15],[1,'#f0b429',20],[2,'#ef4444',5]].forEach(([i,cl,mx])=>{sp.strokeStyle=cl;sp.beginPath();let pen=false;hist.forEach((r,k)=>{const v=r[i];if(isNaN(v)){pen=false;return}
+  const X=k*w/150,Y=hh-6-(Math.min(v,mx)/mx)*(hh-12);if(!pen){sp.moveTo(X,Y);pen=true}else sp.lineTo(X,Y)});sp.stroke()});
+}
+$('bSpeech').onclick=()=>fetch('/verbosity?v='+(window.verb?0:1));
+const T=[['obstacle',0.5],['obstacle',0.9,1],['drop',0.6],['overhead',0.6],['system',1]];let th='';
+for(const [k,u,a] of T)for(const az of [-60,0,60])th+=`<button onclick="fetch('/test?kind=${k}&az=${az}&urg=${u}&alarm=${a||0}')">${k}${a?' ALARM':''} ${az<0?'L':az>0?'R':'C'}</button> `;
+$('tests').innerHTML=th;
+$('bMute').onclick=()=>fetch('/mute?on='+(muted?0:1));$('bLevel').onclick=()=>{fetch('/level');alert('Levelling requested: stand on a flat clear floor and hold still. The result is spoken and logged.')};
+setInterval(tick,250);tick();
+</script></body></html>"""

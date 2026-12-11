@@ -2,7 +2,7 @@
 # Pair + trust + connect a Bluetooth headset (put it in pairing mode first) and let services use PipeWire at boot.
 # Usage: ./06_pair_bluetooth_audio.sh [name-substring, default "My Earbuds"]
 set -euo pipefail
-NAME="${1:-OnePlus Buds 3}"
+NAME="${1:-My Earbuds}"
 sudo loginctl enable-linger "$USER"                    # PipeWire user session starts at boot, no login needed
 timeout 25 bluetoothctl --timeout 20 scan on >/dev/null 2>&1 || true
 MAC=$(bluetoothctl devices | grep -i "$NAME" | head -1 | awk '{print $2}')
