@@ -1,0 +1,55 @@
+# Changelog / change log of this device (Pi 5, stereo IMX219)
+
+## 2026-12-11
+- Problem: `camera_auto_detect` found no cameras at boot (cables/sensors fine; overlay never loaded).
+  Note: i2c-13/14 are HDMI DDC buses, NOT camera buses; scanning them is meaningless.
+- Fix: `camera_auto_detect=0`, `dtoverlay=imx219,cam0`, `dtoverlay=imx219` in /boot/firmware/config.txt
+  -> scripts/01_setup_cameras.sh
+- Packages for calibration -> scripts/00_install_deps.sh
+- Verification -> scripts/02_verify_cameras.sh
+- Camera 0 = i2c@88000 (CAM0 port... verify which is physically left), camera 1 = i2c@80000.
+- Specs from Waveshare added: docs/camera_specs.md (baseline 60 mm, f=2.6 mm).
+- Added calibration/make_checkerboard.py + checkerboard_9x6_25mm.pdf (A4 landscape, 10x7 squares, 25 mm, 9x6 inner corners).
+- Added server/camera_server.py (MJPEG, port 8080) + systemd unit; installer scripts/03_install_camera_server.sh. NOTE: service holds both cameras, so rpicam-* tools fail while it runs (sudo systemctl stop camera-server first). Printed checkerboard scaled to 94% (50mm ruler -> 47mm): square = 23.5 mm.
+- Orientation fix: ROTATE=180 (hflip+vflip) in server. Left/right determined from frames: LEFT = cam 1, RIGHT = cam 0 (calibration/config.py).
+- Installed python3-opencv/numpy (apt). Server gained /calibrate page, /api/check, /api/capture (saves lossless PNG pairs to captures/calib/).
+- calibration/calibrate.py computes intrinsics/extrinsics/rectification -> calibration/stereo_calib.npz.
+- CALIBRATION FINALISED (29 pairs, --drop-worst 3 -> 26 pairs): RMS 0.51 px, epipolar mean 0.30 px, baseline 59.08 mm. Saved calibration/stereo_calib.npz.
+  Known limits: board only covered upper-centre of frame, mostly low tilt -> focal length/principal point (cy=540 vs 616) less certain; edges of frame less accurate.
+  SQUARE_MM=23.5 unverified (baseline 59.1 vs spec 60 hints at ~23.8). Depth scale may be ~1.5% low.
+  Rectification verified visually (features on same rows); SGBM disparity looks sane. To improve later: ~15 more pairs in lower half/edges/tilted, rerun calibrate.py.
+- SQUARE_MM set to 23.75 (user-measured). Recalibrated (34 pairs found, 3 dropped = 31 used): see results below; supersedes earlier 23.5 numbers.
+- Hailo-8 (AI HAT+ 26 TOPS) detected on PCIe (0001:01:00.0, Gen3 x1). Installed hailo-all (hailort 4.23.0).
+  First driver probe failed ("Failed reading device BARs"); fixed by PCIe remove+rescan.
+  Driver bug on kernel 6.18: find_vma() without mmap lock -> kernel WARN, DMA map fails. Patched + rebuilt hailo_pci into /lib/modules/<k>/updates/ (scripts/04_setup_hailo.sh).
+  STATUS: firmware loads, `hailortcli fw-control identify` OK, but `hailortcli run yolov6n_h8.hef` still gives 0 FPS (no kernel errors). Investigating (try clean reboot; PCIe gen2; page-size note: driver forces max_desc_page_size 4096).
+- AFTER REBOOT: Hailo-8 fully working with patched driver. yolov6n_h8.hef = ~469 FPS (hailortcli run). Cameras (both) + camera-server load at boot. Earlier 0-FPS was a stale device state, fixed by clean boot.
+- nav/: started navigation pipeline. detector.py (YOLOv8s on Hailo, ~15 ms/frame), depth.py (SGBM on 656x492 lores stream, rows 12%-85%).
+  Benchmarks (Pi5, camera-server hogging 1 core): SGBM 820x616 = 3 fps (too slow), 656x492 = 5.6 fps full-frame, 492x369 = 13 fps, StereoBM 820x616 = 32 fps but only 25% valid px.
+  Decision: lores 656x492 stream from ISP + SGBM on a row band. Installed espeak-ng (offline TTS). Only HDMI audio exists on this Pi -> need USB/Bluetooth audio for the vest.
+- nav/ pipeline complete & running as systemd service `nav` (scripts/05_install_nav_service.sh): lores 656x492 stereo -> SGBM depth (row band) -> zones (left/ahead/right,
+  height-window obstacle filter, floor excluded via CAM_HEIGHT_M/PITCH_DOWN_DEG) + YOLOv8s on Hailo -> AlertPolicy -> espeak-ng. ~6.6 fps end-to-end. Watchdog speaks if pipeline stalls.
+  LESSONS: (1) forking (subprocess.Popen) from the main process after Hailo init hangs the NPU -> speech runs in a separate helper process (nav/speech_daemon.py) started first.
+  (2) Hailo must be closed in order vstreams->netgroup->VDevice; app exits via os._exit after cleanup. (3) nav and camera-server are mutually exclusive (Conflicts=); calibration mode:
+  sudo systemctl stop nav && sudo systemctl start camera-server.
+  TODO: audio hardware (only HDMI audio exists), floor/drop-off & stairs detection, tune PITCH_DOWN_DEG after mounting, full-res snapshot for text reading (option 3), cloud scene description (optional).
+- Bluetooth audio: paired/trusted/connected Bluetooth earbuds -> PipeWire default sink (scripts/06_pair_bluetooth_audio.sh).
+  Speech helper now uses pw-play (aplay cannot reach BT). nav.service sets XDG_RUNTIME_DIR=/run/user/1000; `loginctl enable-linger admin` so PipeWire runs at boot.
+  Known: if buds are off/out of range at boot, speech goes nowhere -> TODO audible/vibration fallback + status check.
+- Speed/CPU: capture, depth, NPU detection now run in parallel threads (single-slot mailboxes, no queue latency); debug image is only drawn/encoded while a viewer
+  is connected; SGBM split into 2 parallel strips (99 -> 65 ms; 3-4 strips slower). End-to-end 6.6 -> ~9 fps. Remaining CPU cost is SGBM; NPU/GPU cannot run it
+  (NPU = neural nets only; Pi5 GPU impractical from OpenCV). Option for later: neural stereo model on Hailo (unverified availability/accuracy).
+- Floor hazards (nav/floor.py): self-levelling (RANSAC floor plane -> camera tilt/height, saved to nav/mount.json via /level, sanity-checked),
+  step-up / drop / stairs detection along the walking corridor against the levelled floor; alerts need 2 of 3 frames; OFF until levelled.
+  Depth band extended to bottom rows (fps ~8). Verified on SYNTHETIC scenes only (15-20 cm steps/drops found at up to 5% depth noise; no false alarms on flat floor; tolerance ~+-2 deg tilt).
+  Reliability: speech helper is never respawned from the main process (fork after NPU init hangs the NPU) -> main exits and systemd restarts; unit uses KillMode=mixed.
+- OpenVest guide (docs/OPENVEST_PLAN.md): added nav/selftest.py, nav/sound.py (ITD/ILD spatial beeps), watchdog (vision lost <0.5 s measured 0.23-0.42 s with fake blind;
+  depth-quality, thermal/undervolt/low-fps warnings; hazards suppressed while lens covered), noise-aware thresholds (sigma_h = 0.015 r + 0.01; obstacle > 0.15 + 2.5 sigma_h).
+- Evaluation dashboard (nav/dashboard.py, served by nav/app.py on :8080): live raw L/R, depth map, decision overlay (red = counted as obstacle), zone bars vs thresholds,
+  top-down view, objects, floor hazards, per-stage timing + frame age, active sounds table, decision/command log, mute / speech-level / levelling / sound-audition buttons.
+  Streams are only rendered/encoded while a viewer is connected. JS checked with node against live /status (no errors).
+- Guide ch.9 sonification replaces spoken hazard alerts: nav/arbiter.py (weights, <=3 cues, alarm >=0.75 severity with hysteresis, 0.6 s hold, identity = kind + 20 deg bucket,
+  sparse speech only at speech level 1) + nav/audio_daemon.py (one process mixing spatial cues + speech into ONE pw-cat stream, ITD/ILD panning, beeps duck 35% under speech,
+  cues expire after 0.8 s without updates = fail-safe, system triple-pulse driven by the watchdog). Replaces speech_daemon.py. pw-cat needs --raw.
+  Verified offline: beep rates match design, L/R levels correct, stale cues silent. NOT verified by ear: earbuds were disconnected (audio went to the Dummy sink).
+- Measured: ~6.5 fps, frame age at decision ~175 ms (guide target < 150 ms, plus Bluetooth latency ~150-250 ms); depth ~90 ms, projection ~24 ms, cue extraction ~13 ms.
