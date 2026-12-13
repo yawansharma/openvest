@@ -36,7 +36,7 @@ class State:
     def __init__(self):
         self.lock = threading.Lock()
         self.status, self.jpegs = {}, {k: None for k in STREAMS}
-        self.viewers = {k: 0 for k in STREAMS}
+        self.viewers = {k: 0 for k in STREAMS}; self.snap = {k: 0.0 for k in STREAMS}
         self.last_ok, self.fps, self.npu_ok = 0.0, 0.0, False
         self.depth, self.level_req, self.mount, self.geo = None, False, None, None
         self.cam_bad, self.valid_frac, self.temp, self.vision, self.force_blind = 0, 1.0, 0.0, "ok", 0.0
@@ -397,7 +397,7 @@ def pipeline():
             T["policy"] = (time.perf_counter() - t) * 1000
             S.last_ok = time.time(); n += 1; S.latency_ms = (S.last_ok - ts) * 1000
             if n % 10 == 0: S.fps = 10 / (time.time() - t0); t0 = time.time()
-            views = {k for k in STREAMS if S.viewers[k] > 0}  # only draw/encode what somebody is watching
+            views = {k for k in STREAMS if S.viewers[k] > 0 or time.time() - S.snap[k] < 2.0}  # only draw/encode what somebody is watching
             renders.put((rect, sd.rect_right, depth, objects, zones, floor, proj, views, sd.dbg))   # drawn in its OWN thread: a debugging page must not slow decisions
             T["render"] = 0.0; T["npu"] = S.t_npu; T["draw_thread"] = S.t_render
             vis = S.vision
@@ -489,6 +489,13 @@ class H(BaseHTTPRequestHandler):
                 st.setdefault("latency_ms", 0); st.setdefault("valid_frac", 1); st.setdefault("mount", None); st.setdefault("npu", False)
                 st.setdefault("headline", {"level": "clear", "text": "starting..."}); st.setdefault("cues", []); st["verbosity"] = S.verbosity
                 self._send(200, "application/json", json.dumps(st).encode())
+            elif path.startswith("/snap/"):
+                name = path.split("/")[2]
+                if name not in STREAMS: return self._send(404, "text/plain", b"no such stream")
+                S.snap[name] = time.time()                                    # tells the renderer somebody wants this panel
+                j = S.jpegs[name]
+                if j is None: return self._send(204, "text/plain", b"")
+                self._send(200, "image/jpeg", j)
             elif path.startswith("/stream"):
                 name = path.split("/")[2] if path.count("/") >= 2 else "overlay"
                 if name not in STREAMS: return self._send(404, "text/plain", b"no such stream")

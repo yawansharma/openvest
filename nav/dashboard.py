@@ -39,12 +39,12 @@ canvas{width:100%;display:block;background:#0b0e13;border-radius:6px}
    <button id=bLines>Region lines on images: off</button>
    <span class=dim style="font-size:11px"><span style="color:#ffff00">&#9473;</span> yellow rails on the floor = side limits (bright = counts, dim = beyond range) &middot; <span style="color:#ffd700">&#9473;</span> gold cross-line = range limit &middot; grey rails = flank, only used to pick the free side, never beeps &middot; outside the rails or beyond the gold line = NOT an obstacle</span></div></div>
  <div class=card style="margin-top:10px"><h2>What the vest sees (updates live)</h2><div class=videos>
-  <figure><img src="/stream/overlay"><figcaption>DECISION OVERLAY &middot; <span style="color:#ff5252">red = counted as obstacle</span> (inside the wedge, within range) &middot; <span style="color:#78a8d8">blue-grey = solid but IGNORED</span> (outside the region or too far) &middot; green boxes = NPU detections</figcaption></figure>
-  <figure><img src="/stream/depth"><figcaption>DEPTH MAP (what the vest uses: raw stereo, or FUSION when selected) &middot; near = warm, far = cool, dark = no depth</figcaption></figure>
-  <figure><img src="/stream/raw"><figcaption>RAW STEREO &middot; before fusion (only while Depth = FUSION)</figcaption></figure>
-  <figure><img src="/stream/neural"><figcaption>NEURAL depth &middot; relative, no metric scale; warm = near (only while Depth = FUSION)</figcaption></figure>
-  <figure><img src="/stream/left"><figcaption>LEFT camera (rectified)</figcaption></figure>
-  <figure><img src="/stream/right"><figcaption>RIGHT camera (rectified)</figcaption></figure></div></div>
+  <figure><img data-snap="overlay"><figcaption>DECISION OVERLAY &middot; <span style="color:#ff5252">red = counted as obstacle</span> (inside the wedge, within range) &middot; <span style="color:#78a8d8">blue-grey = solid but IGNORED</span> (outside the region or too far) &middot; green boxes = NPU detections</figcaption></figure>
+  <figure><img data-snap="depth"><figcaption>DEPTH MAP (what the vest uses: raw stereo, or FUSION when selected) &middot; near = warm, far = cool, dark = no depth</figcaption></figure>
+  <figure><img data-snap="raw"><figcaption>RAW STEREO &middot; before fusion (only while Depth = FUSION)</figcaption></figure>
+  <figure><img data-snap="neural"><figcaption>NEURAL depth &middot; relative, no metric scale; warm = near (only while Depth = FUSION)</figcaption></figure>
+  <figure><img data-snap="left"><figcaption>LEFT camera (rectified)</figcaption></figure>
+  <figure><img data-snap="right"><figcaption>RIGHT camera (rectified)</figcaption></figure></div></div>
  <div class=card style="margin-top:10px"><h2>Decision &amp; command log &mdash; cues started/ended, words spoken, system alerts (newest first)</h2><div id=log></div></div>
 </section>
 <section>
@@ -133,6 +133,7 @@ function draw(s){
  [[0,'#4da3ff',15],[1,'#f0b429',20],[2,'#ef4444',5]].forEach(([i,cl,mx])=>{sp.strokeStyle=cl;sp.beginPath();let pen=false;hist.forEach((r,k)=>{const v=r[i];if(isNaN(v)){pen=false;return}
   const X=k*w/150,Y=hh-6-(Math.min(v,mx)/mx)*(hh-12);if(!pen){sp.moveTo(X,Y);pen=true}else sp.lineTo(X,Y)});sp.stroke()});
 }
+document.querySelectorAll('img[data-snap]').forEach(im=>{let busy=false;const tick=()=>{if(busy)return;busy=true;im.onload=im.onerror=()=>{busy=false};im.src='/snap/'+im.dataset.snap+'?t='+Date.now()};setInterval(tick,330);tick()});   /* single-frame polling: MJPEG streams hold a connection each and browsers allow only 6 per host, which froze the buttons */
 $('bDepth').onclick=()=>fetch('/depthmode?m='+(window.dm=='fusion'?'raw':'fusion')).then(r=>r.text().then(t=>{if(!r.ok)alert('Fusion not available: '+t)}));
 $('bSpeech').onclick=()=>fetch('/verbosity?v='+(window.verb?0:1));
 const T=[['obstacle',0.4],['obstacle',0.9,1],['stop',0.6],['system',1]];let th='';

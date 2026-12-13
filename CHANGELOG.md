@@ -139,3 +139,6 @@ Tested on-device (nav stopped briefly, restarted) on 24 frames from 4 recorded w
 
 ## Dashboard: raw / neural panels
 - Two extra panels, `/stream/raw` (stereo before fusion) and `/stream/neural` (the net's relative depth, per-frame display scaling), next to the main depth map (what the vest uses: raw stereo, or the fused map when Depth = FUSION). Both show a note in raw mode. References only, no extra copies on the decision path.
+
+## Dashboard buttons frozen (fixed)
+- Cause (inferred, not reproduced in a real browser): the two extra panels made six live MJPEG streams on one page; browsers allow only 6 connections per host, so button clicks and the /status poll queued forever. Fix: dashboard panels now poll single JPEG snapshots (`/snap/<name>`, ~3 fps, no held connection); the renderer draws a panel only while it is being polled. `/stream/<name>` still exists (the recorder page uses two).
