@@ -25,7 +25,7 @@ QUIET = os.environ.get("QUIET", "0") == "1"          # log instead of speaking
 DEBUG = os.environ.get("ENABLE_DEBUG", "0") == "1"   # test hooks (fake covered lens); OFF in the service
 FLIP = os.environ.get("CAM_FLIP", "1") == "1"      # 1 = 180 deg (matches the saved stereo calibration); 0 = no flip
 RENDER_MIN_S = 0.33
-STREAMS = ("overlay", "depth", "left", "right")
+STREAMS = ("overlay", "depth", "left", "right", "raw", "neural")
 
 
 def log(msg):
@@ -182,6 +182,26 @@ def render_depth(depth, sd, geo, col=None):
     return draw_wedge(v, geo, sd)
 
 
+def render_raw(dbg, sd, geo):
+    """Stereo only (before fusion), same colours as the main depth map."""
+    if dbg is None: return note_panel(sd, "RAW STEREO: shown while Depth = FUSION")
+    d = np.full(sd.size[::-1], np.nan, np.float32)
+    with np.errstate(divide="ignore", invalid="ignore"): d[sd.y0:sd.y1] = sd.f * sd.B / dbg[0]
+    v = depth_color(d); put(v, "RAW STEREO (before fusion)", 8, 40, (255, 255, 255), 0.5); return v
+
+
+def render_neural(dbg, sd, geo):
+    """The neural net's own output: RELATIVE depth, scaled per frame for display only (warm = near)."""
+    if dbg is None: return note_panel(sd, "NEURAL DEPTH: shown while Depth = FUSION")
+    r = cv2.resize(dbg[1].astype(np.float32), sd.size); lo, hi = np.percentile(r, [2, 98])
+    v = cv2.applyColorMap((np.clip((r - lo) / max(hi - lo, 1e-6), 0, 1) * 255).astype(np.uint8), cv2.COLORMAP_TURBO)
+    put(v, "NEURAL (relative depth, no metric scale)", 8, 40, (255, 255, 255), 0.5); return v
+
+
+def note_panel(sd, text):
+    v = np.full((sd.size[1], sd.size[0], 3), 24, np.uint8); put(v, text, 12, sd.size[1] // 2, (200, 200, 200), 0.55); return v
+
+
 def render_overlay(rect, depth, objects, zones, geo, sd, floor, proj=None, col=None):
     col = depth_color(depth) if col is None else col
     has = (depth > 0)[..., None]
@@ -248,7 +268,7 @@ def render_loop(box, sd, geo):
     while RUN:
         item, ver = box.get(ver)
         if item is None: continue
-        rect, rect_r, depth, objects, zones, floor, proj, views = item
+        rect, rect_r, depth, objects, zones, floor, proj, views, dbg = item
         if time.time() - last < RENDER_MIN_S: continue                       # panels refresh ~3x/s; decisions still run on every frame
         last = time.time()
         try:
@@ -256,6 +276,8 @@ def render_loop(box, sd, geo):
             col = depth_color(depth) if ("overlay" in views or "depth" in views) else None      # colour the depth ONCE for both panels
             if "overlay" in views: out["overlay"] = enc(render_overlay(rect, depth, objects, zones, geo, sd, floor, proj, col))
             if "depth" in views: out["depth"] = enc(render_depth(depth, sd, geo, col))
+            if "raw" in views: out["raw"] = enc(render_raw(dbg, sd, geo))
+            if "neural" in views: out["neural"] = enc(render_neural(dbg, sd, geo))
             if "left" in views: out["left"] = enc(draw_wedge(rect.copy(), geo, sd))
             if "right" in views: out["right"] = enc(draw_wedge(rect_r.copy(), geo, sd))
             S.t_render = (time.perf_counter() - t) * 1000
@@ -376,7 +398,7 @@ def pipeline():
             S.last_ok = time.time(); n += 1; S.latency_ms = (S.last_ok - ts) * 1000
             if n % 10 == 0: S.fps = 10 / (time.time() - t0); t0 = time.time()
             views = {k for k in STREAMS if S.viewers[k] > 0}  # only draw/encode what somebody is watching
-            renders.put((rect, sd.rect_right, depth, objects, zones, floor, proj, views))   # drawn in its OWN thread: a debugging page must not slow decisions
+            renders.put((rect, sd.rect_right, depth, objects, zones, floor, proj, views, sd.dbg))   # drawn in its OWN thread: a debugging page must not slow decisions
             T["render"] = 0.0; T["npu"] = S.t_npu; T["draw_thread"] = S.t_render
             vis = S.vision
             with S.lock:

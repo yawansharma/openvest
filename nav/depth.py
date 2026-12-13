@@ -63,7 +63,7 @@ class StereoDepth:
             mode=cv2.STEREO_SGBM_MODE_SGBM)
         # Two horizontal strips matched in parallel (measured 99 ms -> 65 ms; 3-4 strips were slower on the Pi 5).
         self.sgbm = [mk(), mk()]; self.pool = ThreadPoolExecutor(2); self.overlap = 12
-        self.photo = os.environ.get('STEREO_PHOTO', 'none'); self.rng = np.random.RandomState(1); self.fusion = None; self.fit_prev = None; self.curve_prev = None; self.mode, self.want, self.relnet, self.fusion_error = 'raw', 'raw', None, None; self.relpool = ThreadPoolExecutor(1)
+        self.photo = os.environ.get('STEREO_PHOTO', 'none'); self.rng = np.random.RandomState(1); self.fusion = None; self.fit_prev = None; self.curve_prev = None; self.mode, self.want, self.relnet, self.fusion_error, self.dbg = 'raw', 'raw', None, None, None; self.relpool = ThreadPoolExecutor(1)
         self.tf, self.blur = TemporalFilter(), int(os.environ.get('STEREO_BLUR', '0'))          # blur: optional gaussian kernel (odd) on the matched images
 
     def rectify(self, left_bgr, right_bgr):
@@ -178,13 +178,15 @@ class StereoDepth:
         disp = np.vstack([top.result()[:mid], bot[ov:]]).astype(np.float32) / 16.0
         disp[disp <= 1.0] = np.nan
         disp[disp >= self.max_disp - 3.0] = np.nan          # pinned at the search limit (~0.4 m) = failed match, not a surface (22% of 'obstacles' on the first 8 test walks)
-        self.fusion = None
+        self.fusion = None; self.dbg = None
         if rel is None and self.mode == "fusion" and self.relnet is not None:
             try: rel = relf.result(timeout=1.0)                       # started before the stereo matching: the NPU works while the CPU matches
             except Exception as e:                       # fail loudly AND safely: plain stereo from this frame on
                 self.fusion_error = f"{type(e).__name__}: {e}"; self.want = "raw"; self.set_mode("raw"); rel = None
         if rel is not None:
+            raw_disp = disp
             disp, self.fusion = self.fuse(disp, rel)
+            self.dbg = (raw_disp, rel)          # for the dashboard's raw / neural panels (references only, nothing is copied)
         if self.tf is not None: disp = self.tf.update(disp)
         depth = np.full(self.size[::-1], np.nan, np.float32)
         with np.errstate(divide="ignore", invalid="ignore"):

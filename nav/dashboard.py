@@ -40,7 +40,9 @@ canvas{width:100%;display:block;background:#0b0e13;border-radius:6px}
    <span class=dim style="font-size:11px"><span style="color:#ffff00">&#9473;</span> yellow rails on the floor = side limits (bright = counts, dim = beyond range) &middot; <span style="color:#ffd700">&#9473;</span> gold cross-line = range limit &middot; grey rails = flank, only used to pick the free side, never beeps &middot; outside the rails or beyond the gold line = NOT an obstacle</span></div></div>
  <div class=card style="margin-top:10px"><h2>What the vest sees (updates live)</h2><div class=videos>
   <figure><img src="/stream/overlay"><figcaption>DECISION OVERLAY &middot; <span style="color:#ff5252">red = counted as obstacle</span> (inside the wedge, within range) &middot; <span style="color:#78a8d8">blue-grey = solid but IGNORED</span> (outside the region or too far) &middot; green boxes = NPU detections</figcaption></figure>
-  <figure><img src="/stream/depth"><figcaption>DEPTH MAP &middot; near = warm, far = cool, dark = no depth &middot; region tint only</figcaption></figure>
+  <figure><img src="/stream/depth"><figcaption>DEPTH MAP (what the vest uses: raw stereo, or FUSION when selected) &middot; near = warm, far = cool, dark = no depth</figcaption></figure>
+  <figure><img src="/stream/raw"><figcaption>RAW STEREO &middot; before fusion (only while Depth = FUSION)</figcaption></figure>
+  <figure><img src="/stream/neural"><figcaption>NEURAL depth &middot; relative, no metric scale; warm = near (only while Depth = FUSION)</figcaption></figure>
   <figure><img src="/stream/left"><figcaption>LEFT camera (rectified)</figcaption></figure>
   <figure><img src="/stream/right"><figcaption>RIGHT camera (rectified)</figcaption></figure></div></div>
  <div class=card style="margin-top:10px"><h2>Decision &amp; command log &mdash; cues started/ended, words spoken, system alerts (newest first)</h2><div id=log></div></div>

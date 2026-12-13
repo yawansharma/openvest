@@ -136,3 +136,6 @@ Tested on-device (nav stopped briefly, restarted) on 24 frames from 4 recorded w
 - The two cameras do auto-expose independently (first clip: L/R brightness differ 6-20%, jumps at different moments); not an issue in the clean clip.
 - Local L/R brightness equalisation (`STEREO_PHOTO=local`): cut false alarms 14 -> 6 on the walks but missed obstacles on 2 walks (15/19, 8/8): rejected for live use, env switch only (default none).
 - Open: stationary-aware temporal filter (hold valid pixels longer when nothing moves; accept nearer readings at once) to remove hole flicker; exposure sync only if a clip with a real L/R mismatch shows a benefit.
+
+## Dashboard: raw / neural panels
+- Two extra panels, `/stream/raw` (stereo before fusion) and `/stream/neural` (the net's relative depth, per-frame display scaling), next to the main depth map (what the vest uses: raw stereo, or the fused map when Depth = FUSION). Both show a note in raw mode. References only, no extra copies on the decision path.
