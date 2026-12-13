@@ -36,7 +36,10 @@ def main(d, use_rel):
     frames = load(d); raws, shifts = [], [(0.0, 0.0)]; prevg = None; lefts = []
     for L, R in frames:
         disp, l = raw_disp(sd, L, R); g = cv2.cvtColor(l, cv2.COLOR_BGR2GRAY).astype(np.float32); lefts.append(l)
-        if prevg is not None: (dx, dy), _ = cv2.phaseCorrelate(prevg, g); shifts.append((shifts[-1][0] + dx, shifts[-1][1] + dy))
+        if prevg is not None:
+            (dx, dy), _ = cv2.phaseCorrelate(prevg, g); (bx, by), _ = cv2.phaseCorrelate(g, g)      # phaseCorrelate has a constant ~0.5 px bias even for identical images: subtract it
+            dx, dy = dx - bx, dy - by
+            shifts.append((shifts[-1][0] + (dx if abs(dx) > 0.15 else 0.0), shifts[-1][1] + (dy if abs(dy) > 0.15 else 0.0)))      # ignore sub-noise steps
         prevg = g; raws.append(disp)
     def reg(maps, order=cv2.INTER_NEAREST):
         out = []

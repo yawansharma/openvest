@@ -129,8 +129,10 @@ Tested on-device (nav stopped briefly, restarted) on 24 frames from 4 recorded w
 - Stereo tuning on the 8 walks (false-alarm frames / missed): block 5 no blur (current) 14/0; block 7 22/0; gaussian blur 5 20/0. Current settings kept.
 - Semantic segmentation in the Hailo-8 public zoo is Cityscapes (street scenes) or Pascal VOC only. Tried segformer_b0_bn (135 ms) and ddrnet_23_slim (53 ms) on our frames: the office comes out as building/car/train/road, chairs not found -> unusable indoors. No ADE20K/NYU model is published for Hailo-8.
 
-## Still-camera jitter investigation (clip recorded, but the camera drifted ~5 deg while recording)
-- The two cameras auto-expose independently (L/R brightness differ 6-20%, jump at different times).
-- Neural depth (Depth Anything V2) is not steadier than raw stereo on this clip; its fitted scale wanders >100% frame to frame.
-- Local L/R brightness equalisation halves near-pixel noise and cuts false alarms (14 -> 6) but misses obstacles on 2 walks (15/19, 8/8): rejected for live use, kept as env `STEREO_PHOTO` (default none).
-- Needs a truly still clip (camera on a table) to evaluate auto-exposure control and an asymmetric temporal filter.
+## Still-camera jitter investigation (CORRECTED)
+- Earlier note claimed the first clip drifted ~5 deg and that the neural depth was noisier than stereo. WRONG: cv2.phaseCorrelate reports a constant ~0.5 px shift even for identical images, so the "pan" was an artifact and the registration step distorted those numbers. tools/stillbench.py now subtracts that bias.
+- Clean clip `still_chair` (camera still, chair ~1.0 m ahead, L/R brightness ratio 1.00-1.01): raw SGBM disparity std 0.23 px, current temporal filter 0.16 px, neural net alone with one fixed scale 0.20 px, fusion + filter 0.16 px (no gain). Valid pixels ~45-50%, validity flips ~2.3% of pixels per frame with the filter (6% raw), 3.8% of pixels >1 px std with the filter (1.8% raw).
+- What the walker sees on that clip: nearest distance ahead 0.99 m, std 1.1 cm, no cue switching, no sound. Pixel-level depth noise is already small when still; the remaining visible jitter is holes switching on/off and occasional jumps.
+- The two cameras do auto-expose independently (first clip: L/R brightness differ 6-20%, jumps at different moments); not an issue in the clean clip.
+- Local L/R brightness equalisation (`STEREO_PHOTO=local`): cut false alarms 14 -> 6 on the walks but missed obstacles on 2 walks (15/19, 8/8): rejected for live use, env switch only (default none).
+- Open: stationary-aware temporal filter (hold valid pixels longer when nothing moves; accept nearer readings at once) to remove hole flicker; exposure sync only if a clip with a real L/R mismatch shows a benefit.
