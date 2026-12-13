@@ -24,7 +24,9 @@ def params(kind, urg, alarm):
     elif kind == "overhead": f, d, k, per = 1000 + 400 * u, 0.18, "chirp_up", 0.9 - 0.6 * u
     elif kind == "moving":   f, d, k, per = 750 + 250 * u, 0.22, "warble", 0.8 - 0.55 * u
     elif kind == "system":   f, d, k, per = 300, 0.14, "system", 1.2
-    else:                    f, d, k, per = 600 + 500 * u, 0.10, "beep", 0.7 - 0.55 * u          # obstacle
+    elif kind == "steer":    f, d, k, per = 650 + 250 * u, 0.09, "beep", 1.0 - 0.55 * u     # guidance beep, panned toward the way to GO
+    elif kind == "stop":     f, d, k, per = 450, 0.20, "warble", 0.6                        # no free side: stop
+    else:                    f, d, k, per = 600 + 500 * u, 0.10, "beep", 0.9 - 0.6 * u          # obstacle
     return f, d, k, per / (1.3 if alarm else 1.0)                                              # alarms repeat 30 % faster
 
 
@@ -37,15 +39,19 @@ class Engine:
         self.volume, self.cache = 1.0, {}
 
     def wav(self, kind, f, d, az):
-        key = (kind, int(f / 20), round(d, 2), int(round(az / 5)))
+        """Three positions only: -90 = LEFT earbud only, +90 = RIGHT earbud only, 0 = both (obstacle dead ahead)."""
+        az = -90 if az < -14 else 90 if az > 14 else 0
+        key = (kind, int(f / 20), round(d, 2), az)
         if key not in self.cache:
             if len(self.cache) > 400: self.cache.clear()
-            self.cache[key] = spatial_pcm(f, d, az, kind)
+            pcm = spatial_pcm(f, d, 0, kind)
+            if az: pcm = pcm.copy(); pcm[:, 1 if az < 0 else 0] = 0.0
+            self.cache[key] = pcm
         return self.cache[key]
 
     def beep(self, kind, az, urg, alarm, dist, now):
         f, d, k, per = params(kind, urg, alarm)
-        gain = 0.55 / (1 + 0.12 * max(0.0, dist - 1.0))                       # distant cues quieter (guide 9.2)
+        gain = 0.40 / (1 + 0.12 * max(0.0, dist - 1.0))                       # distant cues quieter (guide 9.2)
         if kind == "system": gain = 0.5
         pcm = self.wav(k, f, d, az)
         if kind == "system":                                                   # triple pulse

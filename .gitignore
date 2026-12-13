@@ -5,3 +5,5 @@ captures/
 nav/mount.json
 calibration/stereo_calib.npz
 calibration/stereo_calib.yaml
+models/*.hef
+ONBOARDING.md

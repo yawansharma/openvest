@@ -53,3 +53,84 @@
   cues expire after 0.8 s without updates = fail-safe, system triple-pulse driven by the watchdog). Replaces speech_daemon.py. pw-cat needs --raw.
   Verified offline: beep rates match design, L/R levels correct, stale cues silent. NOT verified by ear: earbuds were disconnected (audio went to the Dummy sink).
 - Measured: ~6.5 fps, frame age at decision ~175 ms (guide target < 150 ms, plus Bluetooth latency ~150-250 ms); depth ~90 ms, projection ~24 ms, cue extraction ~13 ms.
+- False-positive reduction (measured on a scene with NO real obstacles - camera was looking at the ceiling): beeps 30/30 s -> 0/40 s.
+  Causes found: (1) stereo mismatch streaks read as 0.4-0.5 m objects; (2) un-levelled geometry makes floor/ceiling look like obstacles.
+  Fixes: speckle/blob filter in hazards.obstacle_ok (opening + connected blobs >= 600 px, >= 22 px each side, solid); auto-levelling from the floor RANSAC fit (in memory, each start);
+  while un-levelled only things < 1.2 m count and a view dominated by one surface (>25 %) is held back; sounds only for the walking corridor (<= 1.8 m ahead, <= 1.0 m at the sides);
+  3-frame confirmation (2 if < 1 m); smoothed distance; speech 'Move slightly left/right', 'Approaching obstacle in N metres, move X', 'Walk straight'.
+  Synthetic checks: flat floor and speckle -> no cue; person/chair/box/side object -> detected. Still unmeasured: false-alarm and miss rates on real walks (needs recorded, labelled data + an IMU for gravity).
+- Obstacle WEDGE (nav/hazards.py WEDGE, live-adjustable via dashboard sliders / GET /wedge?half=DEG&range=M): an obstacle must be inside +/-half_deg of the camera axis
+  AND within range_m (radial). Default +/-20 deg, 2.0 m. Outside the edges or beyond the arc = NOT an obstacle. Flank sectors (+25 deg beyond the edges, <= 3 m) are used only
+  silently to pick the free side. Sounds/speech/steering all follow the wedge (Gate, Steer, Arbiter centre band = 0.6 x half-angle).
+  Dashboard: radial edges drawn on all four camera panels (exact for any tilt: azimuth planes project to lines radiating from the nadir point), 2 m arc on the floor + far face 0-1.8 m,
+  red = counted, blue-grey = looks solid but ignored, top-down view shows the wedge + flanks, zone bars show 'beyond range: ignored'.
+  Also: app now logs the traceback when the pipeline crashes (os._exit hid it before -> silent crash loop).
+- Dashboard drawing moved off the decision loop (own lowest-priority thread, panels refresh <= 3x/s) and made cheaper (depth colouring once per refresh, cv2 blends instead of fancy indexing,
+  wedge sectors cached per frame): four panels 160 ms -> 59 ms. With 4 viewers: ~4-6 fps, frame age ~200-220 ms (target < 150 ms is still NOT met).
+- Wedge drawing now defaults to 'ground' style: the radial edges and the range arc lie ON THE FLOOR (each edge emerges from its vanishing point on the horizon / eye-level line
+  and runs toward the camera; bright = inside the range limit, dim = beyond it); horizon line and camera-centre cross drawn. 'planes' (full-height vertical planes) kept as a toggle.
+  For an upright camera at 1.3 m the floor closer than ~2.4 m is below the frame, so the in-range part is off-image: tilt the camera down ~20 deg to see the whole wedge.
+- Obstacle region shape selectable: 'corridor' (default; constant half-width 0.6 m, forward limit 2.0 m; drawn as RAILWAY LINES on the floor converging to the horizon vanishing point,
+  sleepers every metre, gold limit line) or 'wedge' (angular). Pipeline, sounds, steering, radar and zone bars all follow the selected shape; flank = 0.9 m beside the corridor, silent context only.
+  Controls: dashboard shape button + width/range sliders, GET /wedge?shape=corridor|wedge&width=M&half=DEG&range=M.
+- Obstacle range limit set to 1.0 m (was 2.0 m): only things inside the corridor AND within 1 m count. Urgency curves now scale with the range (full urgency at <= 0.6 m, alarm at <= 0.9 m).
+  Known consequence: at 1 m/s the first instruction comes at ~0.8 m (3-frame confirmation) = under 1 s of warning, before ~200 ms frame age + Bluetooth latency.
+
+## Walk recorder + replay scoring
+- `nav/recorder.py`, page `/record` (linked from the dashboard): Start / Pause / Resume / Stop, a scenario type, and one-tap ground-truth marks (obstacle ahead/left/right, passing beside, clear path, note).
+- Saves raw stereo pairs (JPEG q95, ~45 KB each, ~1.6 GB/hour) + `decisions.jsonl` (raw cues, audio, speech, zones, timings) + `meta.json` under `captures/walks/<time>_<name>/`. Not pushed (captures/ is ignored).
+- The pipeline only does a non-blocking queue put; encoding/disk run in a nice-19 thread. Measured: depth 101 ms, latency 178 ms, 5.3 fps with and without recording. If the writer falls behind, frames are dropped AND counted (shown on the page). Disk < 2 GB free or a writer error stops the recording and shows the error.
+- `tools/replay.py <walk> [--rerun]`: lists every audible event (with snapshot), and scores marked segments (clear = silent, ahead = warn, left/right/beside = mild nudge, no stop/alarm). `--rerun` pushes the saved frames through the CURRENT code (~0.6 s/frame) so a fix can be tested on the same walk before deploying.
+- Caveat: the camera auto-levels only when it sees floor for ~7 s; until then only things < 1.2 m count.
+
+## Annotation by review instead of live taps; "not levelled" guard no longer hides people
+- /record: the mark buttons are gone; pick the walk type only. The endpoint `/rec/mark` still exists.
+- `tools/annotate.py <walk>`: re-runs the walk and writes review sheets (3x3 tiles ~1 s apart: image + depth tint, frame/time, live decision, nearest ahead distance, sideways image motion) so a walk can be annotated by viewing it. Annotations go to `<walk>/annotations.json` (`{"segments":[{"label","f0","f1"}]}`), which `tools/replay.py` scores against (clear / ahead / left / right / beside).
+- FOUND on the first test clip: two people 0.55-0.75 m in front filled the view, the pipeline detected the obstacle (0.74 m), then the not-levelled guard (">25% of the image is one obstacle -> assume wrong-tilt floor/ceiling") SILENCED it. Real miss, caused by my earlier false-alarm fix.
+- Fix: `plane_like()` / `unlevelled_filter()` in hazards.py. Only hold back when the candidate region is a floor/ceiling-type plane (inverse depth linear in image row: r2 > 0.7 and relative change > 0.4). Synthetic floors/ceilings at 15-60 deg: r2 1.00, rel >= 0.48 (held back). Real person/wall frames: r2 0.03-0.12 (kept, warns). One implementation shared by app.py and replay.py.
+- NOT validated: a real ceiling/floor recording (only synthetic planes). Real texture noise will lower r2 for planes, still far above the 0.12 seen on people.
+
+- /record now shows the live camera (left) and the vest overlay from page load, before and during recording (reconnects itself after a service restart). Streams are drawn only while a page is open, at ~2.5-3 fps.
+
+## Cameras remounted upright (no 180 deg flip) + calibration capture page
+- Cameras: flip removed (`CAM_FLIP=1` restores the old upside-down mount) and the roles swapped (left=cam0, right=cam1; env CAM_LEFT/CAM_RIGHT): verified from a live pair (a person is further right in the left image).
+- The OLD stereo calibration is INVALID for the new mounting (cameras now differ visibly in pointing). Old pairs: captures/calib_old_rig/, old result: calibration/stereo_calib_old_rig.npz.bak. Until recalibrated, depth/obstacle output must not be trusted.
+- New page /calibrate: live raw left|right views with the board detected, Capture (full-res 1640x1232, saved only if the 9x6 board is found in BOTH), Undo, 3x3 coverage map and hints. Solve with `python3 calibration/calibrate.py --drop-worst 3`, then restart nav.
+
+- UPDATE: the cameras were put back in the original mounting. Tested all 4 flip/order combinations against the saved calibration: flip ON + left=cam1/right=cam0 (the original) gives 0.0 px median row error, 100% positive disparity, 79% valid depth; the "upright" settings are worse (2.0 px / 91%, or broken). Defaults restored (CAM_FLIP=1, left=1, right=0); old calibration is valid again and its 34 pairs are back in captures/calib/. /calibrate page stays available.
+
+- /record: saved walks have a Play button: plays the left camera frames at the recorded timing (0.5x-4x), scrub bar, and for every frame the vest headline (green clear / amber sounds / red alarm), which sounds/speech it made and the distance ahead. Endpoints /rec/walk and /rec/frame validate the folder name (no path traversal; tested).
+
+- /record: each saved walk has a Delete button (browser confirmation, then the server also needs confirm=yes). Refuses names with anything but letters/digits/_/-, symlinks, folders outside captures/walks, and the walk currently being recorded. Logic tested on a throwaway temp folder only; the live button has not been exercised.
+
+## First 8 recorded walks: inference, diagnosis, fixes (before -> after, frame-level vs inferred reference)
+Walks: 1 clear_indoor (43 s), 4 obstacle_ahead, 3 pass_beside (all dim office, camera not levelled, walker ~0.4 m/s). Labels: `tools/autolabel.py` (non-causal 5-frame median depth, solid mass >=1200 px and >=40x40 px inside the 0.45-1.0 m corridor) + eyeballed against review sheets. Score: `tools/evalall.sh` (false-alarm frames = sound with no reference obstacle within +-3 frames; misses likewise).
+- BEFORE (as it ran live): clear walk 47% false-alarm frames; obstacle walks 5/27/22/84%; pass-beside 47/37/56%; 0 of 86 obstacle frames missed. Recall was fine, precision was not.
+- Causes found from the frames: (1) 22% of all "obstacle" distances were exactly the stereo search limit (~0.40 m) = failed matches; (2) thin speckled strips on object edges (e.g. top edge of a whiteboard read 0.72 m while the board was 2 m away) passed a 600 px blob test; real obstacles inside 1 m are big masses (largest counted blob: obstacle frames p10 5300 px, clear frames p95 1900 px).
+- FIX 1 `nav/depth.py`: disparity within 3 of the search limit is invalid.
+- FIX 2 `nav/hazards.py` `_solid()`: a cue needs one connected solid mass of >= 2500 px (<= 1.15 m; scaled 1/d^2 beyond, floor 600 px).
+- AFTER: clear walk 4% false-alarm frames (the 4 remaining events: 2 real near objects at 0.8-0.9 m that the labeller missed, 1 blurred frame, 1 trailing "Walk straight"); obstacle walks 0/0/0/10%; pass-beside 5/1/2%; still 0 of 86 obstacle frames missed. Timing unchanged (zones 28 ms, policy 12-15 ms).
+- Tried and REVERTED: resetting the confirmation count when a cue's distance jumps > 0.35 m (no effect on these walks).
+- CAVEATS: thresholds were chosen on these same 8 walks, in one room at night, so the numbers are optimistic; labels are inferred from the same depth sensor (partly circular). Needs new, different walks to confirm. `tools/replay.py` caches depth in `<walk>/depth_cache.npz` (atomic write: two power cuts happened while running this).
+
+## Hailo model-zoo evaluation (Hailo-8, no pipeline change)
+Tested on-device (nav stopped briefly, restarted) on 24 frames from 4 recorded walks, HEFs from the public zoo (not installed; kept in job tmp).
+- stereonet (368x1232, 2 inputs, 6 contexts): 196 ms/frame in-process, `hailortcli benchmark` 5 fps (zoo claims 10.8); near objects (chair ~0.5 m) read far -> rejected.
+- scdepthv3 5 ms, fast_depth 3 ms, depth_anything_v2_vits 34 ms: relative (not metric) depth, no scale; plausible structure, usable only as a hint. Not adopted.
+- yolov8s (current) 12 ms; yolov11s 22 ms; yolov8m 36 ms: no clear gain on these frames, and detections do not drive hazards. Kept yolov8s.
+
+## Hybrid depth experiment: stereo (CPU) + Depth Anything V2 small (Hailo NPU) — OFFLINE ONLY, not wired into the live service
+- Added `nav/reldepth.py` (NPU net, `models/depth_anything_v2_vits.hef`, 34 ms), `StereoDepth.fuse()` (monotone-curve fit of the net's relative depth to the stereo disparity, drop stereo pixels that disagree with the surface unless they form a big coherent mass, fill holes next to supported pixels), `tools/relcache.py`, `tools/jitter.py`, `FUSE=<tag>` in `tools/replay.py`.
+- Result on the 8 walks (frame level): missed obstacle frames 0/86 (same as before; an early version with a straight-line fit missed 10/19 on one walk because the net is not linear close up -> fixed with the curve + keeping big disagreeing masses). False-alarm frames 14 (stereo only) vs ~24 fused: NOT better. Depth maps look visibly cleaner (holes filled, solid silhouettes) but the frame-to-frame change metric is unchanged. Fusion CPU cost 176 ms -> 38 ms after sub-sampling the fit.
+- Live pipeline unchanged (fuse() runs only when a relative map is passed).
+
+## Depth mode switch + stereo tuning + segmentation survey
+- Live switch "Depth: raw stereo / FUSION" (dashboard header, `/depthmode?m=raw|fusion`, env `DEPTH_MODE`). Default raw. YOLOv8s + Depth Anything V2 share the Hailo-8 through one scheduled VDevice (both: 60 ms vs 12 ms YOLO alone). Fusion is applied between frames; any fusion error or weak fit (inlier < 0.5) falls back to plain stereo and is reported (`fusion_error` in /status, button turns red). Cost in fusion mode live: depth ~100 -> ~150 ms, 5.5 -> 4.1 fps, latency 168 -> ~240 ms.
+- Stereo tuning on the 8 walks (false-alarm frames / missed): block 5 no blur (current) 14/0; block 7 22/0; gaussian blur 5 20/0. Current settings kept.
+- Semantic segmentation in the Hailo-8 public zoo is Cityscapes (street scenes) or Pascal VOC only. Tried segformer_b0_bn (135 ms) and ddrnet_23_slim (53 ms) on our frames: the office comes out as building/car/train/road, chairs not found -> unusable indoors. No ADE20K/NYU model is published for Hailo-8.
+
+## Still-camera jitter investigation (clip recorded, but the camera drifted ~5 deg while recording)
+- The two cameras auto-expose independently (L/R brightness differ 6-20%, jump at different times).
+- Neural depth (Depth Anything V2) is not steadier than raw stereo on this clip; its fitted scale wanders >100% frame to frame.
+- Local L/R brightness equalisation halves near-pixel noise and cuts false alarms (14 -> 6) but misses obstacles on 2 walks (15/19, 8/8): rejected for live use, kept as env `STEREO_PHOTO` (default none).
+- Needs a truly still clip (camera on a table) to evaluate auto-exposure control and an asymmetric temporal filter.

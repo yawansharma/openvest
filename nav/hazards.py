@@ -1,5 +1,6 @@
 """Turn depth + detections into hazards and decide what to say. Pure logic (no hardware) so it is testable."""
 import math, collections
+import cv2
 import numpy as np
 
 CAM_HEIGHT_M = 1.3      # camera height above ground (chest mounted) - EDIT for your vest
@@ -12,6 +13,7 @@ OBST_BASE, OBST_SIGMAS = 0.15, 2.5   # obstacle if height > 0.15 + 2.5*sigma_h(r
 
 def sigma_h(r): return NOISE_K * r + 0.01
 MAX_RANGE = 5.0
+MIN_BLOB_PX, MIN_BLOB_SIDE = 600, 22      # a real obstacle is a solid blob at least ~0.1 m across at 2 m
 MIN_POINTS = 90         # min depth pixels in a zone to count as an obstacle (rejects speckle)
 
 STOP_DIST, WARN_DIST, SIDE_DIST = 1.0, 2.2, 0.9
@@ -40,11 +42,92 @@ class Geometry:
         return z * c - y * s, x, self.cam_height - (z * s + y * c)   # F, X, height
 
 
-def obstacle_mask(depth, geo, proj=None):
-    """Pixels the zone logic counts as obstacle (for the evaluation overlay)."""
+# Obstacle region = a WEDGE seen from above: |azimuth| <= half_deg and radial distance <= range_m. Everything else is NOT an obstacle.
+# The flanks (just outside the wedge) are only used silently, to decide which way is free to step. Live-adjustable from the dashboard.
+WEDGE = {"shape": "corridor", "half_width_m": 0.6, "flank_width_m": 0.9, "half_deg": 20.0, "flank_deg": 25.0, "range_m": 1.0, "flank_range_m": 3.0}   # live-adjustable from the dashboard
+# shape "corridor": constant-width lane (railway lines on the floor), forward limit range_m | shape "wedge": angular fan (radial lines), radial limit range_m
+_ok_cache = [None, None]
+_sec_cache = [None, None, None]
+
+
+def half_angle_deg():
+    """Angular half-width of the obstacle region at its far limit (used to decide left / centre / right wording and earbud)."""
+    return WEDGE["half_deg"] if WEDGE["shape"] == "wedge" else math.degrees(math.atan2(WEDGE["half_width_m"], WEDGE["range_m"]))
+
+
+def centre_band(): return max(6.0, 0.6 * half_angle_deg())          # |azimuth| below this = "straight ahead" for sound placement / wording
+
+
+def sectors(F, X):
+    """-> in_region (any range), ahead (in region AND within range), flank (just outside the region, silent context), distance measure d
+    (forward distance for the corridor, radial distance for the wedge)."""
+    key = tuple(WEDGE.values())
+    if _sec_cache[0] is F and _sec_cache[1] == key: return _sec_cache[2]
+    aX = np.abs(X); R, FR = WEDGE["range_m"], WEDGE["flank_range_m"]
+    if WEDGE["shape"] == "corridor":
+        W = WEDGE["half_width_m"]; fw = W + WEDGE["flank_width_m"]
+        inw = (aX <= W) & (F > 0)
+        res = (inw, inw & (F <= R), (~inw) & (aX <= fw) & (F > 0) & (F <= FR), F)
+    else:
+        r2 = F * F + X * X
+        t = math.tan(math.radians(WEDGE["half_deg"])); tf = math.tan(math.radians(WEDGE["half_deg"] + WEDGE["flank_deg"]))
+        inw = aX <= F * t
+        res = (inw, inw & (r2 <= R ** 2), (~inw) & (aX <= F * tf) & (r2 <= FR ** 2), np.sqrt(r2))
+    _sec_cache[0], _sec_cache[1], _sec_cache[2] = F, key, res
+    return res
+
+
+def obstacle_ok(F, X, Hh):
+    """Candidate obstacle pixels (any direction within 70 deg, up to MAX_RANGE) with stereo speckle removed: opening + connected blobs that are
+    big, compact and solid. Thin streaks / scattered specks (typical SGBM mismatches on blank or dark surfaces) are NOT obstacles."""
+    if _ok_cache[0] is F: return _ok_cache[1]
+    raw = (np.isfinite(F) & (F > 0.3) & (F < MAX_RANGE) & (Hh > OBST_BASE + OBST_SIGMAS * sigma_h(F)) & (Hh < H_MAX)
+           & (np.abs(X) < 2.7 * F)).astype(np.uint8)
+    raw = cv2.morphologyEx(raw, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+    n, lab, st, _ = cv2.connectedComponentsWithStats(raw, connectivity=8)
+    keep = np.zeros(n, bool)
+    for i in range(1, n):
+        x, y, w, hh, a = st[i]
+        keep[i] = a >= MIN_BLOB_PX and w >= MIN_BLOB_SIDE and hh >= MIN_BLOB_SIDE and a >= 0.35 * w * hh
+    ok = keep[lab]
+    _ok_cache[0], _ok_cache[1] = F, ok
+    return ok
+
+
+def plane_like(depth, mask):
+    """Is the candidate region a floor/ceiling-type plane (inverse depth changes steadily with image ROW) rather than something
+    standing up facing the camera (a person / wall: nearly constant depth down the rows)?  -> (r2, relative change over the rows).
+    Used only while the camera is not levelled, to tell 'ceiling seen at the wrong tilt' from 'a person right in front'."""
+    ys, _ = np.nonzero(mask)
+    if len(ys) < 500: return 0.0, 0.0
+    z = 1.0 / depth[mask].astype(np.float64)
+    A = np.vstack([ys, np.ones_like(ys)]).T.astype(np.float64)
+    c, *_ = np.linalg.lstsq(A, z, rcond=None); res = z - A @ c
+    ss = ((z - z.mean()) ** 2).sum()
+    r2 = 1.0 - (res ** 2).sum() / ss if ss > 0 else 0.0
+    return float(r2), float(abs(c[0]) * (ys.max() - ys.min()) / max(z.mean(), 1e-6))
+
+
+def unlevelled_filter(raw, depth, geo, proj):
+    """Camera tilt not known yet: hold back a floor/ceiling-like plane (wrong-tilt artefact), keep only very close cues otherwise.
+    -> (cues, plane_warning, info).  One implementation shared by the live pipeline and tools/replay.py."""
+    regs = obstacle_regions(depth, geo, proj); big = float(sum(m.mean() for m in regs))
+    r2, rel = plane_like(depth, regs[0] | regs[1]) if big > 0.25 else (0.0, 0.0)
+    if big > 0.25 and r2 > 0.7 and rel > 0.4: return [], True, (big, r2)
+    return [c for c in raw if c["dist"] < 1.2], False, (big, r2)
+
+
+def obstacle_regions(depth, geo, proj=None):
+    """-> (counted, ignored) masks for the overlay. counted = inside the wedge and range; ignored = looks like an obstacle but is outside it."""
     F, X, Hh = proj if proj is not None else geo.project(depth)
-    return (np.isfinite(F) & (F > 0.3) & (F < MAX_RANGE) & (Hh > OBST_BASE + OBST_SIGMAS * sigma_h(F)) & (Hh < H_MAX)
-            & (np.abs(X) < PATH_HALF_WIDTH + SIDE_WIDTH))
+    ok = obstacle_ok(F, X, Hh); _, ahead, _, _ = sectors(F, X)
+    return ok & ahead, ok & ~ahead
+
+
+def obstacle_mask(depth, geo, proj=None): return obstacle_regions(depth, geo, proj)[0]
+
+
+def near_m(): return min(0.8, 0.6 * WEDGE["range_m"])          # full urgency at/inside this distance (scales with the range limit)
 
 
 def ramp(d, near, far):
@@ -52,52 +135,63 @@ def ramp(d, near, far):
     return float(np.clip((far - d) / (far - near), 0.0, 1.0))
 
 
+SOLID_PX = 2500          # largest connected mass of the nearest cluster, at <= 1.15 m (recorded walks: real obstacles p10 5300 px, clear-walk phantoms p95 1900 px)
+
+
+def _solid(m, sel, d):
+    """Is the nearest cluster one SOLID mass big enough for its distance?  Pixel size falls with 1/d^2, so the limit does too (floor 600 px)."""
+    need = int(max(MIN_BLOB_PX, min(SOLID_PX, SOLID_PX * (1.15 / max(d, 0.3)) ** 2)))
+    ys, xs = np.nonzero(m); k = np.zeros(m.shape, np.uint8); k[ys[sel], xs[sel]] = 1
+    k = cv2.morphologyEx(k, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    n, _, st, _ = cv2.connectedComponentsWithStats(k, connectivity=8)
+    return n > 1 and int(st[1:, cv2.CC_STAT_AREA].max()) >= need
+
+
 def analyse_cues(depth, geo, proj=None):
-    """Nearest obstacle cluster per zone -> cues dict(kind, az, dist, sev). kind = obstacle | overhead (guide 6.4)."""
+    """Nearest solid cluster per sector -> cues dict(kind, az, dist, sev, zone). 'ahead' cues exist ONLY inside the wedge and within range;
+    left/right cues are flank context for choosing the free side (they are never played as sounds)."""
     F, X, Hh = proj if proj is not None else geo.project(depth)
-    ok = np.isfinite(F) & (F > 0.3) & (F < MAX_RANGE) & (Hh > OBST_BASE + OBST_SIGMAS * sigma_h(F)) & (Hh < H_MAX)
-    zones = {"left": (-PATH_HALF_WIDTH - SIDE_WIDTH, -PATH_HALF_WIDTH), "ahead": (-PATH_HALF_WIDTH, PATH_HALF_WIDTH),
-             "right": (PATH_HALF_WIDTH, PATH_HALF_WIDTH + SIDE_WIDTH)}
+    ok = obstacle_ok(F, X, Hh); inw, ahead, flank, r = sectors(F, X)
     cues = []
-    for name, (a, b) in zones.items():
-        m = ok & (X >= a) & (X < b)
+    for name, m in (("left", ok & flank & (X < 0)), ("ahead", ok & ahead), ("right", ok & flank & (X > 0))):
         if m.sum() < MIN_POINTS: continue
-        f, x, hh = F[m], X[m], Hh[m]
-        sel = f <= np.percentile(f, 3) + 0.5                          # nearest cluster: within 0.5 m of the 3rd-percentile range
+        rr, x, f, hh = r[m], X[m], F[m], Hh[m]
+        sel = rr <= np.percentile(rr, 3) + 0.4                        # nearest cluster: within 0.4 m of the 3rd-percentile range
         if sel.sum() < max(25, MIN_POINTS // 3): continue
-        d = float(np.median(f[sel])); az = math.degrees(math.atan2(float(np.median(x[sel])), d))
+        d = float(np.median(rr[sel]))
+        if not _solid(m, sel, d): continue                            # fragments / edge strips are not obstacles (measured on recorded walks)
+        az = math.degrees(math.atan2(float(np.median(x[sel])), float(np.median(f[sel]))))
         hs = hh[sel]
         overhead = float(np.percentile(hs, 5)) > 0.5 and float((hs < 0.6).mean()) < 0.3 and d >= 1.8   # inside 1.8 m everything is an obstacle
-        sev = ramp(d, 1.5, 3.0) if name == "ahead" else ramp(d, 1.0, 2.5)
+        sev = ramp(d, near_m(), WEDGE["range_m"]) if name == "ahead" else ramp(d, 1.0, WEDGE["flank_range_m"])
         cues.append({"kind": "overhead" if overhead else "obstacle", "az": az, "dist": d, "sev": sev, "zone": name})
     return cues
 
 
 def floor_cues(floor):
-    """Floor analysis (nav/floor.py) -> cues. Drops use thresholds 0.5 m longer than obstacles (guide 6.5)."""
+    """Floor analysis (nav/floor.py) -> cues. A drop is warned a bit earlier than an obstacle (guide 6.5); a step is treated like an obstacle."""
     cues = []
     if not floor: return cues
-    if floor.get("drop"): cues.append({"kind": "drop", "az": 0.0, "dist": float(floor["drop"][0]), "sev": ramp(floor["drop"][0], 2.0, 3.5), "zone": "ahead"})
-    if floor.get("step_up"): cues.append({"kind": "obstacle", "az": 0.0, "dist": float(floor["step_up"][0]), "sev": ramp(floor["step_up"][0], 1.0, 2.5), "zone": "ahead", "note": "step"})
+    if floor.get("drop"): cues.append({"kind": "drop", "az": 0.0, "dist": float(floor["drop"][0]), "sev": ramp(floor["drop"][0], near_m(), WEDGE["range_m"] + 0.3), "zone": "ahead"})
+    if floor.get("step_up"): cues.append({"kind": "obstacle", "az": 0.0, "dist": float(floor["step_up"][0]), "sev": ramp(floor["step_up"][0], near_m(), WEDGE["range_m"]), "zone": "ahead", "note": "step"})
     return cues
 
 
 def thresholds():
-    return {"stop_m": 1.875, "warn_m": 3.0, "side_m": 1.375, "alarm_severity": 0.75, "obj_range_m": OBJ_RANGE, "static_range_m": STATIC_RANGE,
-            "path_half_width_m": PATH_HALF_WIDTH, "side_width_m": SIDE_WIDTH, "obstacle_base_m": OBST_BASE, "sigmas": OBST_SIGMAS,
-            "noise_k": NOISE_K, "h_max_m": H_MAX, "min_points": MIN_POINTS}
+    return {"shape": WEDGE["shape"], "half_width_m": WEDGE["half_width_m"], "flank_width_m": WEDGE["flank_width_m"],
+            "wedge_half_deg": WEDGE["half_deg"], "wedge_range_m": WEDGE["range_m"], "flank_deg": WEDGE["flank_deg"], "flank_range_m": WEDGE["flank_range_m"],
+            "alarm_severity": 0.75, "centre_band_deg": round(centre_band(), 1), "obstacle_base_m": OBST_BASE, "sigmas": OBST_SIGMAS,
+            "noise_k": NOISE_K, "h_max_m": H_MAX, "min_points": MIN_POINTS, "min_blob_px": MIN_BLOB_PX}
 
 
 def analyse_zones(depth, geo, proj=None):
-    """-> dict zone -> nearest obstacle distance in metres or None, for left/ahead/right."""
+    """-> dict zone -> nearest obstacle radial distance (m) or None. ahead = inside the wedge (ANY range up to 5 m, so you can see what is ignored for being far),
+    left/right = flank sectors (context only, never alarms)."""
     F, X, Hh = proj if proj is not None else geo.project(depth)
-    ok = np.isfinite(F) & (F > 0.3) & (F < MAX_RANGE) & (Hh > OBST_BASE + OBST_SIGMAS * sigma_h(F)) & (Hh < H_MAX)
-    zones = {"left": (-PATH_HALF_WIDTH - SIDE_WIDTH, -PATH_HALF_WIDTH), "ahead": (-PATH_HALF_WIDTH, PATH_HALF_WIDTH),
-             "right": (PATH_HALF_WIDTH, PATH_HALF_WIDTH + SIDE_WIDTH)}
+    ok = obstacle_ok(F, X, Hh); inw, ahead, flank, r = sectors(F, X)
     out = {}
-    for name, (a, b) in zones.items():
-        m = ok & (X >= a) & (X < b)
-        out[name] = float(np.percentile(F[m], 5)) if m.sum() >= MIN_POINTS else None
+    for name, m in (("left", ok & flank & (X < 0)), ("ahead", ok & inw), ("right", ok & flank & (X > 0))):
+        out[name] = float(np.percentile(r[m], 5)) if m.sum() >= MIN_POINTS else None
     return out
 
 

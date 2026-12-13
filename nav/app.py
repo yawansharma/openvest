@@ -1,26 +1,30 @@
 #!/usr/bin/env python3
 """Navigation helper main service: stereo cameras -> depth + NPU detection -> hazards -> speech.
 Evaluation dashboard on :8080 (see nav/dashboard.py). Owns the cameras (stop camera-server first; systemd unit has Conflicts=)."""
-import os, sys, json, time, threading, signal, collections
+import os, sys, json, time, math, threading, signal, collections
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 import numpy as np, cv2
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from picamera2 import Picamera2
 from libcamera import Transform
 from nav.depth import StereoDepth
-from nav.hazards import Geometry, analyse_zones, analyse_cues, floor_cues, obstacle_mask, thresholds, object_distance, bearing
-from nav.arbiter import Arbiter
+from nav.hazards import Geometry, analyse_zones, analyse_cues, floor_cues, obstacle_regions, unlevelled_filter, thresholds, WEDGE, centre_band, object_distance, bearing
+from nav.arbiter import Arbiter, Steer, Gate
 from nav.floor import analyse_floor, fit_ground, load_mount, save_mount
 from nav.speech import Speaker
 from nav.dashboard import PAGE
+from nav.calibpage import Calib, PAGE as CAL_PAGE
+from nav.recorder import Recorder, PAGE as REC_PAGE, list_walks, walk_info, frame_path, delete_walk
 
-LEFT, RIGHT = 1, 0           # camera indices (calibration/config.py)
+LEFT, RIGHT = int(os.environ.get("CAM_LEFT", 1)), int(os.environ.get("CAM_RIGHT", 0))   # camera indices (calibration/config.py); swapped when the rig was remounted upright
 SIZE = (656, 492)
 PORT = int(os.environ.get("PORT", 8080))
 FPS = int(os.environ.get("FPS", 20))
 USE_NPU = os.environ.get("USE_NPU", "1") == "1"
 QUIET = os.environ.get("QUIET", "0") == "1"          # log instead of speaking
 DEBUG = os.environ.get("ENABLE_DEBUG", "0") == "1"   # test hooks (fake covered lens); OFF in the service
+FLIP = os.environ.get("CAM_FLIP", "1") == "1"      # 1 = 180 deg (matches the saved stereo calibration); 0 = no flip
+RENDER_MIN_S = 0.33
 STREAMS = ("overlay", "depth", "left", "right")
 
 
@@ -38,10 +42,14 @@ class State:
         self.cam_bad, self.valid_frac, self.temp, self.vision, self.force_blind = 0, 1.0, 0.0, "ok", 0.0
         self.events, self.ev_id, self.mute = collections.deque(maxlen=300), 0, False
         self.timing, self.latency_ms, self.t_npu = {}, 0.0, 0.0
-        self.verbosity, self.cues, self.sys_lost, self.sys_deg = int(os.environ.get('SPEECH_LEVEL', 0)), [], False, False
+        self.surface_warn, self.t_render = False, 0.0
+        self.raw_pair = None
+        self.verbosity, self.cues, self.sys_lost, self.sys_deg = int(os.environ.get('SPEECH_LEVEL', 1)), [], False, False
 
 
 S = State()
+CAL = Calib()
+REC = Recorder(meta_fn=lambda: {"wedge": dict(WEDGE), "mount": S.mount, "size": list(SIZE), "thresholds": thresholds(), "depth_mode": getattr(getattr(S, "sd", None), "mode", "raw")})
 SPEAKER = None   # created in main so pipeline + watchdog share one audio channel
 
 
@@ -67,7 +75,7 @@ def open_cams():
         c = Picamera2(idx)
         c.configure(c.create_video_configuration(
             main={"size": (1640, 1232), "format": "YUV420"}, lores={"size": SIZE, "format": "RGB888"},
-            controls={"FrameRate": FPS}, transform=Transform(hflip=True, vflip=True), buffer_count=4))
+            controls={"FrameRate": FPS}, transform=Transform(hflip=FLIP, vflip=FLIP), buffer_count=4))
         c.start(); cams[name] = c
     return cams
 
@@ -79,33 +87,115 @@ def put(img, text, x, y, color=(255, 255, 255), s=0.5):
 
 
 def depth_color(depth):
-    d = np.nan_to_num(depth, nan=0.0)
-    col = cv2.applyColorMap(np.clip(255 - (d - 0.4) / 4.6 * 255, 0, 255).astype(np.uint8), cv2.COLORMAP_TURBO)
-    col[d <= 0] = (24, 24, 24)
+    valid = depth > 0                                                    # NaN > 0 is False
+    v8 = ((5.0 - np.where(valid, depth, 5.0)) * (255 / 4.6)).clip(0, 255).astype(np.uint8)
+    col = cv2.applyColorMap(v8, cv2.COLORMAP_TURBO)
+    col[~valid] = (24, 24, 24)
     return col
 
 
-def render_depth(depth, sd):
-    v = depth_color(depth)
+WEDGE_STYLE = {"mode": "ground", "show": False}   # lines on the camera panels are OFF by default (the red / blue-grey tint already shows what counts)        # "ground": edges lie ON the floor, emerging from the horizon | "planes": full-height vertical planes
+
+
+def draw_wedge(img, geo, sd, label=True):
+    """Draw the obstacle WEDGE through this camera.
+    ground (default): the two radial edges and the range arc LIE ON THE FLOOR. Seen by a level camera each edge emerges from its vanishing point on the horizon
+      (eye level, through the image centre) and runs toward the viewer along the ground; with the camera tilted down the whole wedge appears on the floor.
+      Bright = inside the range limit (counts), dim = beyond it (ignored). Grey = flank sectors (silent context).
+    planes: each azimuth limit as a full-height vertical plane (a straight line radiating from the point below the camera)."""
+    if not WEDGE_STYLE["show"]: return img
+    H, c, s = geo.cam_height, math.cos(geo.th), math.sin(geo.th)
+    hd, R = WEDGE["half_deg"], WEDGE["range_m"]; fd, FR = hd + WEDGE["flank_deg"], WEDGE["flank_range_m"]
+    h_img, w_img = img.shape[:2]; k0, k1 = (0 - sd.cy) / sd.f, (h_img - sd.cy) / sd.f
+
+    def px(r, ang, h=0.0):
+        F, X = r * math.cos(math.radians(ang)), r * math.sin(math.radians(ang))
+        z, y = F * c + (H - h) * s, (H - h) * c - F * s
+        return None if z < 0.15 else (sd.cx + sd.f * X / z, sd.cy + sd.f * y / z)
+
+    def line(pts, col, th=1):
+        pts = [q for q in pts if q is not None]
+        if len(pts) > 1: cv2.polylines(img, [np.clip(np.array(pts), -4000, 4000).astype(np.int32)], False, col, th, cv2.LINE_AA)
+    v_hor = sd.cy - sd.f * math.tan(geo.th)                                        # horizon row (eye level)
+    if 0 <= v_hor < h_img:
+        for x in range(0, w_img, 14): cv2.line(img, (x, int(v_hor)), (x + 6, int(v_hor)), (200, 200, 200), 1)
+        put(img, "horizon (camera eye level)", w_img - 190, max(14, int(v_hor) - 4), (200, 200, 200), 0.4)
+    cv2.drawMarker(img, (int(sd.cx), int(sd.cy)), (255, 255, 255), cv2.MARKER_CROSS, 14, 1)   # camera centre / optical axis
+    if WEDGE["shape"] == "corridor":
+        Wd, FW, FAR = WEDGE["half_width_m"], WEDGE["half_width_m"] + WEDGE["flank_width_m"], 14.0
+
+        def gp(F, X, h=0.0):                                               # ground point (forward F, lateral X) -> pixel
+            z, y = F * c + (H - h) * s, (H - h) * c - F * s
+            return None if z < 0.15 else (sd.cx + sd.f * X / z, sd.cy + sd.f * y / z)
+        Fs_in, Fs_far = np.geomspace(0.3, R, 24), np.geomspace(R, FAR, 40)
+        for sx in (-1, 1):
+            line([gp(F, sx * FW) for F in np.geomspace(0.3, WEDGE["flank_range_m"], 24)], (150, 150, 150), 1)       # flank rails (silent context)
+            line([gp(F, sx * Wd) for F in Fs_far], (210, 210, 0), 2)                                              # rails beyond the limit: ignored
+            line([gp(F, sx * Wd) for F in Fs_in], (255, 255, 0), 3)                                               # rails inside the limit: counted
+        for F in np.arange(1.0, FAR, 1.0):                                                                      # sleepers every metre: gives the railway depth cue
+            if F < R - 0.01 or F > R + 0.01: line([gp(F, -Wd), gp(F, Wd)], (110, 110, 0), 1)
+        line([gp(R, -Wd), gp(R, Wd)], (0, 215, 255), 3)                                                         # the range limit: gold sleeper
+        pm = gp(R, 0.0)
+        if pm and 0 <= pm[1] < h_img: put(img, f"{R:.1f} m", int(np.clip(pm[0] - 18, 4, w_img - 60)), int(np.clip(pm[1] - 6, 14, h_img - 24)), (0, 215, 255), 0.45)
+        if label:
+            note = f"obstacle corridor: +/-{Wd:.2f} m wide, <= {R:.1f} m ahead"
+            if pm is None or pm[1] >= h_img: note += "  | gold limit line is BELOW the frame: tilt camera down ~20 deg"
+            if not S.mount: note += "  (not levelled: assumes level, 1.3 m high)"
+            put(img, note, 8, h_img - 8, (255, 255, 0), 0.40)
+        return img
+    if WEDGE_STYLE["mode"] == "planes":
+        def radial(deg, col, th):
+            t = math.tan(math.radians(deg)); (u0, u1) = (int(np.clip(sd.cx + sd.f * t * (c - k * s), -4000, 4000)) for k in (k0, k1))
+            cv2.line(img, (u0, 0), (u1, h_img), col, th, cv2.LINE_AA)
+        for a in (-fd, fd): radial(a, (150, 150, 150), 1)
+        for a in (-hd, hd): radial(a, (255, 255, 0), 2)
+        for a in (-hd, hd): line([px(R, a, 0.0), px(R, a, 1.8)], (0, 215, 255), 1)
+        line([px(R, a, 1.8) for a in np.linspace(-hd, hd, 12)], (0, 215, 255), 1)
+    else:
+        FAR = 12.0
+        for a in (-fd, fd): line([px(r, a) for r in np.geomspace(0.3, FR, 20)], (150, 150, 150), 1)          # flank edges (context only)
+        for a in (-hd, hd):
+            line([px(r, a) for r in np.geomspace(R, FAR, 30)], (210, 210, 0), 2)                              # beyond the limit: still the same radial line, dim
+            line([px(r, a) for r in np.geomspace(0.3, R, 20)], (255, 255, 0), 3)                              # inside the limit: counts as obstacle zone
+    line([px(R, a) for a in np.linspace(-hd, hd, 24)], (0, 215, 255), 2)                                       # range arc on the floor
+    if label:
+        pe = px(R, hd) or px(R, 0)
+        pm = px(R, 0)
+        if pm and 0 <= pm[1] < h_img: put(img, f"{R:.1f} m", int(np.clip(pm[0] - 18, 4, w_img - 60)), int(np.clip(pm[1] - 6, 14, h_img - 24)), (0, 215, 255), 0.45)
+        far = px(8.0, hd)
+        if far and 0 <= far[1] < h_img: put(img, f"+{hd:.0f} deg", int(np.clip(far[0] - 20, 2, w_img - 70)), int(np.clip(far[1] - 6, 14, h_img - 6)), (255, 255, 0), 0.42)
+        far = px(8.0, -hd)
+        if far and 0 <= far[1] < h_img: put(img, f"-{hd:.0f} deg", int(np.clip(far[0] - 20, 2, w_img - 70)), int(np.clip(far[1] - 6, 14, h_img - 6)), (255, 255, 0), 0.42)
+        note = f"obstacle wedge: +/-{hd:.0f} deg, <= {R:.1f} m"
+        if WEDGE_STYLE["mode"] == "ground" and (pm is None or pm[1] >= h_img): note += "  | floor within limit is BELOW the frame: tilt camera down ~20 deg"
+        if not S.mount: note += "  (not levelled: assumes level, 1.3 m high)"
+        put(img, note, 8, h_img - 8, (255, 255, 0), 0.40)
+    return img
+
+
+def render_depth(depth, sd, geo, col=None):
+    v = (depth_color(depth) if col is None else col).copy()
     for y in (sd.y0, sd.y1 - 1): cv2.line(v, (0, y), (v.shape[1], y), (255, 255, 255), 1)
     for i, m in enumerate((0.5, 1, 2, 3, 5)):                      # colour key
         c = depth_color(np.full((1, 1), m, np.float32))[0, 0].tolist(); x = 8 + i * 52
         cv2.rectangle(v, (x, 6), (x + 14, 20), c, -1); put(v, f"{m}m", x + 17, 18, s=0.4)
-    return v
+    return draw_wedge(v, geo, sd)
 
 
-def render_overlay(rect, depth, objects, zones, geo, sd, floor, proj=None):
-    vis = rect.copy()
-    d = np.nan_to_num(depth, nan=0.0)
-    col = depth_color(depth); has = (d > 0)[..., None]
-    vis = np.where(has, (0.62 * vis + 0.38 * col).astype(np.uint8), vis)
-    m = obstacle_mask(depth, geo, proj)
-    vis[m] = (0.45 * vis[m] + 0.55 * np.array([60, 60, 255])).astype(np.uint8)       # red = counted as obstacle
+def render_overlay(rect, depth, objects, zones, geo, sd, floor, proj=None, col=None):
+    col = depth_color(depth) if col is None else col
+    has = (depth > 0)[..., None]
+    vis = np.where(has, cv2.addWeighted(rect, 0.62, col, 0.38, 0), rect)
+    m, ign = obstacle_regions(depth, geo, proj)
+    for mask, bgr, a in ((ign, (170, 120, 60), 0.4), (m, (60, 60, 255), 0.55)):      # blue-grey = solid but OUTSIDE the wedge / too far: ignored; red = counted
+        tint = cv2.addWeighted(vis, 1 - a, np.full_like(vis, bgr), a, 0)
+        np.copyto(vis, tint, where=mask[..., None])
     for o in objects:
         x1, y1, x2, y2 = o["box"]; cv2.rectangle(vis, (x1, y1), (x2, y2), (0, 255, 0), 2)
         put(vis, f"{o['label']} {o['dist']:.1f}m" if o.get("dist") else f"{o['label']} (no depth)", x1 + 3, max(14, y1 + 14), s=0.45)
     zt = "  ".join(f"{k}:{'clear' if v is None else f'{v:.1f}m'}" for k, v in zones.items())
     put(vis, zt, 8, 18, (0, 255, 255), 0.55)
+    draw_wedge(vis, geo, sd)
     if floor and floor.get("drop"): put(vis, f"DROP {floor['drop'][0]:.1f}m", 8, 40, (80, 80, 255), 0.6)
     if floor and floor.get("step_up"): put(vis, f"STEP {floor['step_up'][0]:.1f}m", 8, 62, (0, 200, 255), 0.6)
     return vis
@@ -129,7 +219,12 @@ class Latest:
 def capture_loop(cams, box):
     while RUN:
         try:
-            l = cams["left"].capture_array("lores"); r = cams["right"].capture_array("lores"); box.put((l, r, time.time()))
+            l = cams["left"].capture_array("lores"); r = cams["right"].capture_array("lores"); S.raw_pair = (l, r); box.put((l, r, time.time()))
+            if CAL.want.is_set():                                   # calibration page asked for a full-resolution pair (static board)
+                CAL.want.clear()
+                try: CAL.res = tuple(cams[k].capture_array("main")[:1232, :1640].copy() for k in ("left", "right"))
+                except Exception as e: log(f"calib grab failed: {e}"); CAL.res = None
+                CAL.done.set()
         except Exception as e: log(f"capture error: {e}"); time.sleep(0.5)
 
 
@@ -145,13 +240,40 @@ def detect_loop(det, rect_box, out):
             say("Object recognition stopped", 2); emit("system", f"detector error: {e}", 2); return
 
 
+def render_loop(box, sd, geo):
+    """Builds the evaluation video panels from the latest decision data, off the safety loop."""
+    ver, last = 0, 0.0
+    try: os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 19)     # lowest priority: never steal CPU from depth/NPU
+    except Exception: pass
+    while RUN:
+        item, ver = box.get(ver)
+        if item is None: continue
+        rect, rect_r, depth, objects, zones, floor, proj, views = item
+        if time.time() - last < RENDER_MIN_S: continue                       # panels refresh ~3x/s; decisions still run on every frame
+        last = time.time()
+        try:
+            t = time.perf_counter(); out = {}
+            col = depth_color(depth) if ("overlay" in views or "depth" in views) else None      # colour the depth ONCE for both panels
+            if "overlay" in views: out["overlay"] = enc(render_overlay(rect, depth, objects, zones, geo, sd, floor, proj, col))
+            if "depth" in views: out["depth"] = enc(render_depth(depth, sd, geo, col))
+            if "left" in views: out["left"] = enc(draw_wedge(rect.copy(), geo, sd))
+            if "right" in views: out["right"] = enc(draw_wedge(rect_r.copy(), geo, sd))
+            S.t_render = (time.perf_counter() - t) * 1000
+            with S.lock:
+                for k in STREAMS: S.jpegs[k] = out.get(k)
+        except Exception as e: log(f"render error: {e}")
+
+
 def headline(cues, floor, vision):
     if vision != "ok": return {"level": "lost", "text": "VISION LOST"}
     if not cues: return {"level": "clear", "text": "CLEAR - silent"}
-    top = max(cues, key=lambda c: (c["alarm"], c["urg"]))
-    w = {"obstacle": "OBSTACLE", "overhead": "HEAD-HEIGHT OBJECT", "drop": "DROP", "moving": "MOVING OBJECT"}[top["kind"]]
-    side = "ahead" if abs(top["az"]) <= 14 else ("left" if top["az"] < 0 else "right")
-    return {"level": "stop" if top["alarm"] else "caution", "text": f"{'ALARM' if top['alarm'] else 'WARN'} - {w} {side} {top['dist']:.1f} m"}
+    g = [c for c in cues if c["kind"] in ("steer", "stop")]
+    if g:
+        c = g[0]
+        if c["kind"] == "stop": return {"level": "stop", "text": "STOP - no free side"}
+        return {"level": "stop" if c["alarm"] else "caution", "text": f"MOVE {'LEFT' if c['az'] < 0 else 'RIGHT'} - obstacle ahead {c['dist']:.1f} m"}
+    c = max(cues, key=lambda c: (c["alarm"], c["urg"])); side = "left" if c["az"] < -centre_band() else "right" if c["az"] > centre_band() else "ahead"
+    return {"level": "stop" if c["alarm"] else "caution", "text": f"{c['kind'].upper()} {side} {c['dist']:.1f} m"}
 
 
 def jf(v):
@@ -164,26 +286,38 @@ def jf(v):
 def pipeline():
     global RUN
     sd = StereoDepth(size=SIZE, rows=(0.12, 1.0))      # include the lower rows: that is where the floor is
-    geo, arb = Geometry(sd), Arbiter(emit)
+    geo, arb, steer, gate = Geometry(sd), Arbiter(emit), Steer(), Gate()
     S.geo, S.mount = geo, load_mount()
     if S.mount: geo.set(S.mount["height_m"], S.mount["pitch_deg"]); log(f"mount loaded: {S.mount}")
     else: log("camera not levelled: floor alerts OFF. Stand on a flat, clear floor and open /level")
-    det = None
+    det, npu_dev, rel = None, None, None
     if USE_NPU:
         try:
             from nav.detector import Detector
-            det = Detector(); S.npu_ok = True; log("NPU detector ready")
+            from hailo_platform import VDevice, HailoSchedulingAlgorithm
+            vp = VDevice.create_params(); vp.scheduling_algorithm = HailoSchedulingAlgorithm.ROUND_ROBIN    # several nets share the chip
+            npu_dev = VDevice(vp)
+            det = Detector(target=npu_dev); S.npu_ok = True; log("NPU detector ready")
         except Exception as e:
             log(f"NPU unavailable: {e}"); say("Object recognition unavailable", 2)
+        if det is not None:
+            try:
+                from nav.reldepth import RelDepth
+                rel = RelDepth(target=npu_dev); sd.relnet = rel; log("NPU relative-depth net ready (fusion option available)")
+            except Exception as e:
+                log(f"relative-depth net unavailable, fusion option disabled: {e}")
+    sd.set_mode(os.environ.get("DEPTH_MODE", "raw")); S.depth_mode = sd.mode; S.sd = sd
     cams = open_cams()
     log(f"cameras up; depth min range {sd.min_depth:.2f} m")
     say("Navigation ready", 3)
     frames, rects, shared = Latest(), Latest(), {"dets": []}
-    threads = [threading.Thread(target=capture_loop, args=(cams, frames), daemon=True)]
+    renders = Latest()
+    threads = [threading.Thread(target=capture_loop, args=(cams, frames), daemon=True), threading.Thread(target=render_loop, args=(renders, sd, geo), daemon=True)]
     if det is not None: threads.append(threading.Thread(target=detect_loop, args=(det, rects, shared), daemon=True))
     for t in threads: t.start()
     n, t0, ver, thr, was_bad = 0, time.time(), 0, thresholds(), False
     last_cues_ev = 0
+    lvl_hist, frame_i = [], 0
     try:
         while RUN:
             tw = time.perf_counter(); pair, ver = frames.get(ver)
@@ -196,6 +330,7 @@ def pipeline():
             rects.put(rect)                                   # NPU works on this frame while we do the maths below
             t = time.perf_counter(); proj = geo.project(depth); zones = analyse_zones(depth, geo, proj); T["zones"] = (time.perf_counter() - t) * 1000
             S.depth = depth
+            frame_i += 1
             if S.level_req:                                   # self-levelling requested from the web UI
                 S.level_req = False
                 m = fit_ground(depth, sd)
@@ -204,6 +339,14 @@ def pipeline():
                     say(f"Levelled. Camera tilt {m['pitch_deg']:.0f} degrees, height {m['height_m']:.1f} meters", 2, ctx=str(m)); log(f"levelled: {m}")
                 else:
                     say("Levelling failed. Stand on a clear flat floor with texture", 2, ctx=str(m)); log(f"level failed: {m}")
+            if not S.mount and frame_i % 6 == 0:                 # AUTO-LEVEL: until levelled the floor can look like a wall of obstacles
+                m = fit_ground(depth, sd)
+                ok_fit = m and m["inlier_frac"] >= 0.35 and abs(m["roll_deg"]) < 8 and 0.6 < m["height_m"] < 2.2 and 3 < m["pitch_deg"] < 45
+                lvl_hist = (lvl_hist + [m])[-6:] if ok_fit else []
+                if len(lvl_hist) == 6 and np.std([x["pitch_deg"] for x in lvl_hist]) < 1.5 and np.std([x["height_m"] for x in lvl_hist]) < 0.06:
+                    m = {k: round(float(np.median([x[k] for x in lvl_hist])), 3) for k in ("height_m", "pitch_deg", "roll_deg", "inlier_frac")}
+                    S.mount = m; geo.set(m["height_m"], m["pitch_deg"]); lvl_hist = []         # in memory only; re-done at every start
+                    emit("info", f"AUTO-LEVELLED from the floor: camera tilt {m['pitch_deg']:.0f} deg, height {m['height_m']:.2f} m", None, str(m)); log(f"auto-levelled: {m}")
             t = time.perf_counter(); floor = analyse_floor(depth, geo, proj=proj) if S.mount else None; T["floor"] = (time.perf_counter() - t) * 1000
             objects = []
             for o in shared["dets"]:                          # latest NPU result (at most one frame old)
@@ -215,37 +358,46 @@ def pipeline():
             if S.cam_bad < 2:                                      # a covered lens gives junk depth: sound the SYSTEM cue, not hazards
                 if was_bad: emit("info", "hazard sounds resumed"); was_bad = False
                 raw = analyse_cues(depth, geo, proj) + floor_cues(floor)
+                if not S.mount:                                                   # not levelled: geometry is unreliable
+                    raw, plane, (big, r2) = unlevelled_filter(raw, depth, geo, proj)
+                    if plane and not S.surface_warn: emit("info", f"view dominated by a floor/ceiling-like plane ({big*100:.0f}% of image, r2 {r2:.2f}) and not levelled: hazard sounds held back")
+                    S.surface_warn = plane
             elif not was_bad:
                 was_bad = True; emit("info", "hazard sounds SUPPRESSED: lens covered / no image")
-            audio, speech, S.cues = arb.update(raw, time.time(), S.verbosity)
+            audio, speech, S.cues = arb.update(gate.filter(raw) + steer.decide(raw), time.time(), S.verbosity)
             if not QUIET and not S.mute: SPEAKER.set_cues(audio)      # spatial hazard sounds (guide ch.9)
             for pri, text, key in speech: say(text, pri, key, ctx="sparse hazard speech (level 1)")
+            if REC.state == "recording":                                  # cheap: queue put only; encoding/disk happen in the writer thread
+                REC.add(lf, rf, ts, {"raw": raw, "audio": audio, "speech": speech, "cues": S.cues, "zones": {k: jf(v) for k, v in zones.items()},
+                                     "floor": ({k: jf(v) for k, v in floor.items()} if floor else None), "fps": round(S.fps, 1), "cam_bad": S.cam_bad,
+                                     "valid": round(S.valid_frac, 2), "wedge": dict(WEDGE), "levelled": bool(S.mount), "mute": S.mute or QUIET,
+                                     "headline": headline(S.cues, floor, S.vision)["text"]})
             T["policy"] = (time.perf_counter() - t) * 1000
             S.last_ok = time.time(); n += 1; S.latency_ms = (S.last_ok - ts) * 1000
             if n % 10 == 0: S.fps = 10 / (time.time() - t0); t0 = time.time()
-            t = time.perf_counter()
             views = {k for k in STREAMS if S.viewers[k] > 0}  # only draw/encode what somebody is watching
-            out = {}
-            if "overlay" in views: out["overlay"] = enc(render_overlay(rect, depth, objects, zones, geo, sd, floor, proj))
-            if "depth" in views: out["depth"] = enc(render_depth(depth, sd))
-            if "left" in views: out["left"] = enc(lf)
-            if "right" in views: out["right"] = enc(rf)
-            T["render"] = (time.perf_counter() - t) * 1000; T["npu"] = S.t_npu
+            renders.put((rect, sd.rect_right, depth, objects, zones, floor, proj, views))   # drawn in its OWN thread: a debugging page must not slow decisions
+            T["render"] = 0.0; T["npu"] = S.t_npu; T["draw_thread"] = S.t_render
             vis = S.vision
             with S.lock:
-                for k in STREAMS: S.jpegs[k] = out.get(k)
                 S.timing = {k: round(v, 1) for k, v in T.items()}
                 S.status = {
                     "fps": round(S.fps, 1), "latency_ms": round(S.latency_ms, 0), "vision": vis, "valid_frac": round(S.valid_frac, 2),
-                    "temp_c": S.temp, "npu": S.npu_ok, "mute": S.mute or QUIET, "mount": S.mount, "timing_ms": S.timing, "thr": thr,
+                    "temp_c": S.temp, "npu": S.npu_ok, "mute": S.mute or QUIET, "mount": S.mount, "timing_ms": S.timing, "thr": thresholds(),
                     "zones": {k: jf(v) for k, v in zones.items()}, "zones_raw": {k: jf(v) for k, v in zones.items()},
                     "floor": ({k: jf(v) for k, v in floor.items()} if floor else "not levelled"),
                     "objects": [{k: jf(v) for k, v in o.items() if k != "box"} for o in objects],
-                    "headline": headline(S.cues, floor, vis), "cues": S.cues, "verbosity": S.verbosity}
+                    "headline": headline(S.cues, floor, vis), "cues": S.cues, "verbosity": S.verbosity,
+                    "depth_mode": sd.mode, "fusion_available": sd.relnet is not None, "fusion_error": sd.fusion_error,
+                    "fusion": ({k: round(float(v), 2) if not isinstance(v, bool) else v for k, v in sd.fusion.items()} if sd.fusion else None)}
     finally:
         RUN = False; time.sleep(0.3)
         for c in cams.values(): c.stop()
+        if rel: rel.close()
         if det: det.close()
+        if npu_dev is not None:
+            try: npu_dev.release()
+            except Exception: pass
 
 
 def read_temp():
@@ -331,6 +483,14 @@ class H(BaseHTTPRequestHandler):
             elif path == "/mute":
                 S.mute = q.endswith("on=1"); SPEAKER.set_volume(0.0 if S.mute else 1.0)
                 emit("info", "audio MUTED (decisions are still logged)" if S.mute else "audio UNMUTED"); self._send(200, "text/plain", b"ok")
+            elif path == "/depthmode":
+                want = "fusion" if q.endswith("m=fusion") else "raw"
+                sdx = getattr(S, "sd", None)
+                if sdx is None: return self._send(503, "text/plain", b"not ready")
+                sdx.fusion_error = None
+                if want == "fusion" and sdx.relnet is None:
+                    emit("info", "depth mode: fusion UNAVAILABLE (relative-depth net not loaded), staying on raw stereo"); return self._send(409, "text/plain", b"relative-depth net not loaded")
+                sdx.want = want; emit("info", f"depth mode requested: {want}"); self._send(200, "text/plain", want.encode())
             elif path == "/verbosity":
                 S.verbosity = 1 if q.endswith("v=1") else 0
                 emit("info", "speech level " + ("1: sparse hazard words + sounds" if S.verbosity else "0: sounds only (words for system messages)")); self._send(200, "text/plain", b"ok")
@@ -338,6 +498,54 @@ class H(BaseHTTPRequestHandler):
                 kv = dict(x.split("=") for x in q.split("&") if "=" in x)
                 SPEAKER.test(kv.get("kind", "obstacle"), float(kv.get("az", 0)), float(kv.get("urg", 0.6)), kv.get("alarm") == "1")
                 emit("info", f"TEST sound {kv.get('kind','obstacle')} az {kv.get('az',0)} urgency {kv.get('urg',0.6)}{' alarm' if kv.get('alarm')=='1' else ''}"); self._send(200, "text/plain", b"ok")
+            elif path == "/wedge":
+                kv = dict(x.split("=") for x in q.split("&") if "=" in x)
+                if "show" in kv: WEDGE_STYLE["show"] = kv["show"] == "1"; emit("info", "region lines on camera images: " + ("ON" if WEDGE_STYLE["show"] else "OFF"))
+                if kv.get("style") in ("ground", "planes"): WEDGE_STYLE["mode"] = kv["style"]; emit("info", f"wedge drawing style: {kv['style']}")
+                try:
+                    if kv.get("shape") in ("corridor", "wedge"): WEDGE["shape"] = kv["shape"]
+                    if "width" in kv: WEDGE["half_width_m"] = float(min(1.5, max(0.2, float(kv["width"]))))
+                    if "half" in kv: WEDGE["half_deg"] = float(min(45.0, max(5.0, float(kv["half"]))))
+                    if "range" in kv: WEDGE["range_m"] = float(min(4.0, max(0.6, float(kv["range"]))))
+                    emit("info", f"obstacle region: {WEDGE['shape']} " + (f"+/-{WEDGE['half_width_m']:.2f} m wide" if WEDGE["shape"] == "corridor" else f"+/-{WEDGE['half_deg']:.0f} deg") + f", <= {WEDGE['range_m']:.1f} m"); self._send(200, "text/plain", b"ok")
+                except ValueError: self._send(400, "text/plain", b"bad number")
+            elif path == "/calibrate": self._send(200, "text/html; charset=utf-8", CAL_PAGE.encode())
+            elif path == "/calib/preview":
+                if S.raw_pair is None: return self._send(503, "text/plain", b"no frames yet")
+                self._send(200, "image/jpeg", CAL.preview(S.raw_pair))
+            elif path == "/calib/status": self._send(200, "application/json", json.dumps(CAL.status()).encode())
+            elif path == "/calib/grab":
+                ok, msg = CAL.grab(); emit("info", "CALIB " + msg); self._send(200 if ok else 409, "text/plain", msg.encode())
+            elif path == "/calib/undo":
+                ok, msg = CAL.undo(); self._send(200 if ok else 409, "text/plain", msg.encode())
+            elif path == "/record":
+                self._send(200, "text/html; charset=utf-8", REC_PAGE.encode())
+            elif path.startswith("/rec/"):
+                kv = dict(x.split("=", 1) for x in q.split("&") if "=" in x)
+                from urllib.parse import unquote
+                cmd = path[5:]
+                if cmd == "status": return self._send(200, "application/json", json.dumps(REC.status()).encode())
+                if cmd == "delete":
+                    if kv.get("confirm") != "yes": return self._send(400, "text/plain", b"confirmation missing")
+                    ok, msg = delete_walk(unquote(kv.get("dir", "")), REC); emit("info", "RECORDING " + msg)
+                    return self._send(200 if ok else 409, "text/plain", msg.encode())
+                if cmd == "walk":
+                    info = walk_info(unquote(kv.get("dir", "")))
+                    return self._send(200, "application/json", json.dumps(info).encode()) if info else self._send(404, "text/plain", b"no such walk")
+                if cmd == "frame":
+                    try: fp = frame_path(unquote(kv.get("dir", "")), kv.get("i", "0"), kv.get("cam", "left"))
+                    except ValueError: fp = None
+                    if not fp: return self._send(404, "text/plain", b"no such frame")
+                    with open(fp, "rb") as f: return self._send(200, "image/jpeg", f.read())
+                if cmd == "list": return self._send(200, "application/json", json.dumps(list_walks()).encode())
+                if cmd == "start": ok, msg = REC.start(unquote(kv.get("name", "")), kv.get("scenario", ""))
+                elif cmd == "pause": ok, msg = REC.pause()
+                elif cmd == "resume": ok, msg = REC.resume()
+                elif cmd == "stop": ok, msg = REC.stop()
+                elif cmd == "mark": ok, msg = REC.mark(kv.get("label", ""))
+                else: return self._send(404, "text/plain", b"no such command")
+                if ok and cmd in ("start", "pause", "resume", "stop"): emit("info", f"RECORDING {cmd}: {os.path.basename(msg) if cmd in ('start','stop') else ''}")
+                self._send(200 if ok else 409, "text/plain", str(msg).encode())
             elif path == "/level":
                 S.level_req = True; emit("info", "levelling requested from the dashboard")
                 self._send(200, "text/plain", b"Levelling requested - stand on flat clear floor, hold still. Result is spoken and logged.")
@@ -363,8 +571,11 @@ if __name__ == "__main__":
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     threading.Thread(target=watchdog, daemon=True).start()
     log(f"dashboard on http://0.0.0.0:{PORT}")
+    code = 0
     try:
         pipeline()
+    except BaseException:
+        import traceback; log("PIPELINE CRASHED:\n" + traceback.format_exc()); code = 1     # os._exit below would otherwise hide the traceback
     finally:
         log("shutdown complete")
-        os._exit(0)   # skip interpreter teardown (hailort/picamera2 can crash during it and wedge the NPU)
+        os._exit(code)   # skip interpreter teardown (hailort/picamera2 can crash during it and wedge the NPU)

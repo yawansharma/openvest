@@ -15,10 +15,10 @@ COCO = ["person","bicycle","car","motorcycle","airplane","bus","train","truck","
 
 
 class Detector:
-    def __init__(self, hef_path=HEF_PATH, conf=0.4):
-        self.conf = conf
+    def __init__(self, hef_path=HEF_PATH, conf=0.4, target=None):
+        self.conf = conf; self.shared = target is not None      # shared = one VDevice with the model scheduler (several nets on the chip)
         self.hef = HEF(hef_path)
-        self.target = VDevice()
+        self.target = target or VDevice()
         params = ConfigureParams.create_from_hef(self.hef, interface=HailoStreamInterface.PCIe)
         self.ng = self.target.configure(self.hef, params)[0]
         self.ng_params = self.ng.create_params()
@@ -26,7 +26,8 @@ class Detector:
         self.out = OutputVStreamParams.make(self.ng, format_type=FormatType.FLOAT32)
         self.in_name = self.hef.get_input_vstream_infos()[0].name
         self.size = self.hef.get_input_vstream_infos()[0].shape[:2][::-1]  # (w,h)
-        self._ctx = self.ng.activate(self.ng_params); self._ctx.__enter__()
+        self._ctx = None if self.shared else self.ng.activate(self.ng_params)
+        if self._ctx: self._ctx.__enter__()
         self._pipe = InferVStreams(self.ng, self.inp, self.out); self._pipe.__enter__()
 
     def detect(self, bgr):
@@ -45,8 +46,8 @@ class Detector:
 
     def close(self):
         """Release in strict order: vstreams -> network group -> VDevice (skipping this can wedge the NPU)."""
-        for f in (lambda: self._pipe.__exit__(None, None, None), lambda: self._ctx.__exit__(None, None, None),
-                  lambda: self.target.release()):
+        for f in (lambda: self._pipe.__exit__(None, None, None), lambda: self._ctx and self._ctx.__exit__(None, None, None),
+                  lambda: (not self.shared) and self.target.release()):
             try: f()
             except Exception: pass
         self._pipe = self._ctx = self.ng = self.target = None
