@@ -27,7 +27,7 @@ canvas{width:100%;display:block;background:#0b0e13;border-radius:6px}
 <header><h1>Navigation vest &middot; live evaluation</h1>
 <span class=chip id=cVision>vision</span><span class=chip id=cNpu>npu</span><span class=chip id=cFps>fps</span><span class=chip id=cLat>latency</span>
 <span class=chip id=cTemp>temp</span><span class=chip id=cValid>depth valid</span><span class=chip id=cMount>mount</span>
-<span style="flex:1"></span><button id=bSpeech>Speech: system only</button><button id=bMute>Mute audio</button><button id=bDepth>Depth: raw stereo</button><button id=bLevel>Level camera</button><a href="/record" style="color:#58a6ff;margin-left:8px">Recorder</a></header>
+<span style="flex:1"></span><button id=bSpeech>Speech: system only</button><button id=bMute>Mute audio</button><button id=bDepth>Depth: raw stereo</button><button id=bLevel>Level camera</button><a href="/record" style="color:#58a6ff;margin-left:8px">Recorder</a><a href="/review" style="color:#58a6ff;margin-left:8px">Review</a></header>
 <main>
 <section>
  <div class=card><h2>Obstacle region &mdash; the ONLY area that can create an obstacle</h2>

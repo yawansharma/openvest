@@ -164,3 +164,6 @@ Tested on-device (nav stopped briefly, restarted) on 24 frames from 4 recorded w
 
 ## False-positive reduction + side objects
 - Phantoms (window glare, far walls) were small cluster masses; real obstacles large. SOLID_PX 2500 -> 5000 (largest value with 0 misses on the 8 labelled walks; false-alarm frames 27 -> 13). Next-nearest solid cluster is tried (CLUSTER_TRIES=3). Side objects within 1.0 m now sound in their own earbud (SIDE_RANGE_M). On the 22 left/right recordings sound frames fell 35-38 % -> 24-25 % and side agreement rose ~60 % -> 75 %. Not all false positives are removed (9 frames remain on the clear walk 184429; blur and window edges still trigger occasionally); not verified by ear.
+
+## Review page (/review)
+Web page listing false positives / false negatives / true positives of all recorded walks with overlay thumbnails, raw left/right frames, and human marks that override the automatic reference. `tools/build_review.py` builds it (captures/review/, not in git). The automatic reference for the non-annotated walks is a proxy.

@@ -14,6 +14,7 @@ from nav.floor import analyse_floor, fit_ground, load_mount, save_mount
 from nav.speech import Speaker
 from nav.dashboard import PAGE
 from nav.calibpage import Calib, PAGE as CAL_PAGE
+from nav import review
 from nav.recorder import Recorder, PAGE as REC_PAGE, list_walks, walk_info, frame_path, delete_walk
 
 LEFT, RIGHT = int(os.environ.get("CAM_LEFT", 1)), int(os.environ.get("CAM_RIGHT", 0))   # camera indices (calibration/config.py); swapped when the rig was remounted upright
@@ -549,6 +550,17 @@ class H(BaseHTTPRequestHandler):
                 ok, msg = CAL.undo(); self._send(200 if ok else 409, "text/plain", msg.encode())
             elif path == "/record":
                 self._send(200, "text/html; charset=utf-8", REC_PAGE.encode())
+            elif path == "/review":
+                self._send(200, "text/html; charset=utf-8", review.PAGE.encode())
+            elif path == "/review/index":
+                self._send(200, "application/json", review.index_json())
+            elif path == "/review/img":
+                kv = dict(x.split("=", 1) for x in q.split("&") if "=" in x); fp = review.image_path(kv.get("w", ""), kv.get("f", ""))
+                if not fp: return self._send(404, "text/plain", b"no such image")
+                with open(fp, "rb") as f: self._send(200, "image/jpeg", f.read())
+            elif path == "/review/mark":
+                kv = dict(x.split("=", 1) for x in q.split("&") if "=" in x)
+                self._send(200 if review.set_mark(kv.get("w", ""), kv.get("i", ""), kv.get("truth", "")) else 400, "text/plain", b"ok")
             elif path.startswith("/rec/"):
                 kv = dict(x.split("=", 1) for x in q.split("&") if "=" in x)
                 from urllib.parse import unquote
