@@ -6,6 +6,10 @@ from nav.hazards import WEDGE, centre_band, near_m
 
 WEIGHT = {"system": 1.2, "stop": 1.1, "steer": 1.0, "drop": 1.0, "moving": 0.95, "overhead": 0.9, "obstacle": 0.7}
 MAX_CUES, HOLD_S = 4, 0.6
+PAN_GAIN = 2.5          # the camera sees only about +-35 deg: spread that over the full left-right sound field (+-90 deg) so direction is easy to hear
+
+
+def pan(az): return max(-90.0, min(90.0, az * PAN_GAIN))
 ALARM_ON, ALARM_OFF = 0.75, 0.65
 SPEAK_MIN_SEV, SPEAK_REPEAT_S = 0.25, 4.0
 WORD = {"steer": "move", "stop": "stop", "obstacle": "obstacle", "overhead": "head height object", "drop": "drop", "moving": "moving object"}
@@ -84,7 +88,7 @@ class Arbiter:
             st = self.cues.get(key)
             if st is None:
                 st = self.cues[key] = {"hits": 0, "sev": c["sev"], "alarm": False, "active": False, "spoken_at": -1e9, "spoken_alarm": False, "kind": c["kind"]}
-            st["hits"] += 1; st["sev"] = 0.5 * st["sev"] + 0.5 * c["sev"]; st["dist"] = c["dist"] if st["hits"] <= 1 else 0.5 * st.get("dist", c["dist"]) + 0.5 * c["dist"]; st["az"], st["seen"] = c["az"], now
+            st["hits"] += 1; st["sev"] = 0.5 * st["sev"] + 0.5 * c["sev"]; st["dist"] = c["dist"] if st["hits"] <= 1 else 0.5 * st.get("dist", c["dist"]) + 0.5 * c["dist"]; st["az"], st["seen"] = c["az"], now; st["azs"] = c["az"] if st["hits"] <= 1 else 0.6 * st.get("azs", c["az"]) + 0.4 * c["az"]      # smoothed bearing: the beep must not jitter sideways
             st["note"] = c.get("note", ""); seen.add(key)
         for key in list(self.cues):
             st = self.cues[key]
@@ -107,7 +111,7 @@ class Arbiter:
                               f"az {s['az']:.0f} deg")
                 elif s["alarm"] != was_alarm:
                     self.emit("cue", f"{label(s)} -> {'ALARM (beeps faster)' if s['alarm'] else 'warn'} at {s['dist']:.1f} m", None, "")
-                qaz = -90 if s["az"] < -centre_band() else 90 if s["az"] > centre_band() else 0            # left earbud / right earbud / both
+                qaz = round(pan(s.get("azs", s["az"])), 1)                                              # continuous position: where the object is relative to the camera
                 if s["kind"] != "steer": audio.append({"id": k, "kind": s["kind"], "az": qaz, "urg": round(s["sev"], 2), "alarm": s["alarm"], "dist": round(s["dist"], 2)})
                 f, d, tone, per = params(s["kind"], s["sev"], s["alarm"])
                 summary.append({"id": k, "kind": s["kind"], "az": qaz if s["kind"] != "steer" else round(s["az"]), "dist": round(s["dist"], 1), "urg": round(s["sev"], 2), "alarm": s["alarm"],

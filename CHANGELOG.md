@@ -142,3 +142,7 @@ Tested on-device (nav stopped briefly, restarted) on 24 frames from 4 recorded w
 
 ## Dashboard buttons frozen (fixed)
 - Cause (inferred, not reproduced in a real browser): the two extra panels made six live MJPEG streams on one page; browsers allow only 6 connections per host, so button clicks and the /status poll queued forever. Fix: dashboard panels now poll single JPEG snapshots (`/snap/<name>`, ~3 fps, no held connection); the renderer draws a panel only while it is being polled. `/stream/<name>` still exists (the recorder page uses two).
+
+## Beeps-only, spatial output
+- Hazard output is now beeps only: `SPEECH_LEVEL` default 0, so no "Move left/right", "Approaching…", "Stop…" or "Walk straight" phrases (spoken words remain for system messages: start-up, vision lost, depth unreliable, heat/low power). Silent when the path is clear (unchanged).
+- Beeps are rendered binaurally at the object's bearing (continuous, ITD + ILD + head shadow, 5 deg steps) instead of three fixed positions; the bearing is smoothed and scaled x2.5 (camera sees ~+-35 deg) to fill the left-right field. Verified numerically (level difference monotonic with bearing, 0 dB straight ahead, up to ~12 dB at the edges); NOT verified by ear.

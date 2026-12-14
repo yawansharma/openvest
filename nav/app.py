@@ -44,7 +44,7 @@ class State:
         self.timing, self.latency_ms, self.t_npu = {}, 0.0, 0.0
         self.surface_warn, self.t_render = False, 0.0
         self.raw_pair = None
-        self.verbosity, self.cues, self.sys_lost, self.sys_deg = int(os.environ.get('SPEECH_LEVEL', 1)), [], False, False
+        self.verbosity, self.cues, self.sys_lost, self.sys_deg = int(os.environ.get('SPEECH_LEVEL', 0)), [], False, False
 
 
 S = State()

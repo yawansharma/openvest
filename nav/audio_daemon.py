@@ -39,14 +39,13 @@ class Engine:
         self.volume, self.cache = 1.0, {}
 
     def wav(self, kind, f, d, az):
-        """Three positions only: -90 = LEFT earbud only, +90 = RIGHT earbud only, 0 = both (obstacle dead ahead)."""
-        az = -90 if az < -14 else 90 if az > 14 else 0
+        """Continuous spatial position, -90 = hard left ... 0 = straight ahead ... +90 = hard right (interaural time + level difference + head shadow
+        from nav/sound.py), quantised to 5 degrees for the cache."""
+        az = int(round(max(-90.0, min(90.0, float(az))) / 5.0)) * 5
         key = (kind, int(f / 20), round(d, 2), az)
         if key not in self.cache:
-            if len(self.cache) > 400: self.cache.clear()
-            pcm = spatial_pcm(f, d, 0, kind)
-            if az: pcm = pcm.copy(); pcm[:, 1 if az < 0 else 0] = 0.0
-            self.cache[key] = pcm
+            if len(self.cache) > 800: self.cache.clear()
+            self.cache[key] = spatial_pcm(f, d, az, kind)
         return self.cache[key]
 
     def beep(self, kind, az, urg, alarm, dist, now):
