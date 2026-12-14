@@ -127,7 +127,7 @@ class Arbiter:
                 f, d, tone, per = params(s["kind"], s["sev"], s["alarm"])
                 gain_shown = 0.55 / (1 + 0.12 * max(0.0, s["dist"] - 1))
                 if s["kind"] == "obstacle":                                       # same distance code as nav/audio_daemon.py Engine.beep
-                    f = 500.0 * 3.0 ** max(0.0, min(1.0, (1.2 - s["dist"]) / 0.8)); gain_shown = min(0.9, 0.30 / max(s["dist"], 0.33))
+                    f = 500.0 * 3.0 ** max(0.0, min(1.0, (1.0 - s["dist"]) / 0.6)); gain_shown = min(0.9, 0.30 / max(s["dist"], 0.33))
                 summary.append({"id": k, "kind": s["kind"], "az": qaz if s["kind"] != "steer" else round(s["az"]), "el": round(s.get("els", 0.0)), "dist": round(s["dist"], 1), "urg": round(s["sev"], 2), "alarm": s["alarm"],
                                 "tone": tone, "freq": round(f), "period_s": round(per, 2), "gain": round(gain_shown, 2)})
                 txt = self.words(s, now) if speech_level >= 1 else None

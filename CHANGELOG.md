@@ -158,3 +158,6 @@ Tested on-device (nav stopped briefly, restarted) on 24 frames from 4 recorded w
 ## Left-obstacle recordings analysed
 - Relabelled walk_ground and walk31_outside as left_obstacles; walk_3 only its first 50 s (frames 1-425, `analysis_window.json`) is used.
 - Finding: obstacles were ahead-zone cues at bearings -23..+29 deg (no flank cues). The sound centre band was 18.6 deg, so 72% of sounds played in BOTH ears. Now +-8 deg with 2.5 deg hysteresis (left 46 / both 29 / right 25 %; the right share is real objects on the right, e.g. a standee at +22 deg in walk_3). Distances of played cues 0.43-0.99 m, covered by the 1.2->0.4 m pitch/loudness code. Not verified by ear.
+
+## Learning from all left_obstacles walks (12 walks; walk_3 first 50 s only)
+1208 lane-ahead obstacle cues: bearing 5/25/50/75/95 % = -21/-16/-8/+5/+23 deg; left (<-8) 49 %, centre 29 %, right 22 %; distance 5/50/95 % = 0.49/0.69/0.92 m. Walks differ a lot (median bearing -17..+1 deg): outdoor pillar walks are clearly left, bench/board walks are mostly centre/right. Kept the 8 deg centre band (no clean split in the data); pitch/loudness distance range changed 1.2->0.4 m to 1.0->0.4 m to match the observed distances.
