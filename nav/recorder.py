@@ -13,7 +13,7 @@ QMAX = 24                       # ~50 MB of raw frames at most
 MIN_FREE_GB = 2.0
 JPEG_Q = 95
 LABELS = ("obstacle_ahead", "obstacle_left", "obstacle_right", "passing_beside", "clear_walk", "note")
-SCENARIOS = ("clear_indoor", "obstacle_ahead", "pass_beside", "mixed")
+SCENARIOS = ("clear_indoor", "obstacle_ahead", "pass_beside", "mixed", "left_obstacles", "right_obstacles", "center_obstacles")
 
 
 def _num(o):
@@ -228,7 +228,7 @@ button{cursor:pointer}button:disabled{opacity:.35}.row{display:flex;gap:8px;flex
 <script>
 const $=id=>document.getElementById(id);
 const LABELS={obstacle_ahead:"Obstacle ahead",obstacle_left:"Obstacle left",obstacle_right:"Obstacle right",passing_beside:"Passing beside",clear_walk:"Clear path",note:"Note"};
-$('scen').innerHTML=["clear_indoor","obstacle_ahead","pass_beside","mixed"].map(s=>`<option>${s}</option>`).join('');
+$('scen').innerHTML=["clear_indoor","obstacle_ahead","pass_beside","mixed","left_obstacles","right_obstacles","center_obstacles"].map(s=>`<option>${s}</option>`).join('');
 async function call(p){try{const r=await fetch('/rec/'+p);const t=await r.text();if(!r.ok)alert(t);}catch(e){alert('request failed')}tick()}
 $('bStart').onclick=()=>call('start?name='+encodeURIComponent($('name').value)+'&scenario='+$('scen').value);
 $('bPause').onclick=()=>call($('bPause').dataset.a);

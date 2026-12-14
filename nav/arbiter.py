@@ -111,11 +111,14 @@ class Arbiter:
                               f"az {s['az']:.0f} deg")
                 elif s["alarm"] != was_alarm:
                     self.emit("cue", f"{label(s)} -> {'ALARM (beeps faster)' if s['alarm'] else 'warn'} at {s['dist']:.1f} m", None, "")
-                qaz = round(pan(s.get("azs", s["az"])), 1)                                              # continuous position: where the object is relative to the camera
+                qaz = -90 if s.get("azs", s["az"]) < -centre_band() else 90 if s.get("azs", s["az"]) > centre_band() else 0   # THREE clear positions: left earbud only / right earbud only / both (centre)
                 if s["kind"] != "steer": audio.append({"id": k, "kind": s["kind"], "az": qaz, "el": round(max(-70.0, min(70.0, s.get("els", 0.0))), 1), "urg": round(s["sev"], 2), "alarm": s["alarm"], "dist": round(s["dist"], 2)})
                 f, d, tone, per = params(s["kind"], s["sev"], s["alarm"])
+                gain_shown = 0.55 / (1 + 0.12 * max(0.0, s["dist"] - 1))
+                if s["kind"] == "obstacle":                                       # same distance code as nav/audio_daemon.py Engine.beep
+                    f = 500.0 * 3.0 ** max(0.0, min(1.0, (1.2 - s["dist"]) / 0.8)); gain_shown = min(0.9, 0.30 / max(s["dist"], 0.33))
                 summary.append({"id": k, "kind": s["kind"], "az": qaz if s["kind"] != "steer" else round(s["az"]), "el": round(s.get("els", 0.0)), "dist": round(s["dist"], 1), "urg": round(s["sev"], 2), "alarm": s["alarm"],
-                                "tone": tone, "freq": round(f), "period_s": round(per, 2), "gain": round(0.55 / (1 + 0.12 * max(0.0, s["dist"] - 1)), 2)})
+                                "tone": tone, "freq": round(f), "period_s": round(per, 2), "gain": round(gain_shown, 2)})
                 txt = self.words(s, now) if speech_level >= 1 else None
                 if txt: speech.append((1, txt, k))
             elif s["active"]:

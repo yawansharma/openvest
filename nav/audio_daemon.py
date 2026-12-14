@@ -46,12 +46,18 @@ class Engine:
         key = (kind, int(f / 20), round(d, 2), az, el)
         if key not in self.cache:
             if len(self.cache) > 1500: self.cache.clear()
-            self.cache[key] = spatial_pcm(f, d, az, kind, el)
+            pcm = spatial_pcm(f, d, az, kind, el)
+            if abs(az) >= 45: pcm = pcm.copy(); pcm[:, 1 if az < 0 else 0] = 0.0          # hard side: the OTHER earbud is silent (clear left/right)
+            self.cache[key] = pcm
         return self.cache[key]
 
     def beep(self, kind, az, urg, alarm, dist, now, el=0.0):
         f, d, k, per = params(kind, urg, alarm)
         gain = 0.40 / (1 + 0.12 * max(0.0, dist - 1.0))                       # distant cues quieter (guide 9.2)
+        if kind == "obstacle":                                                 # distance code: pitch AND loudness: closer = higher and louder
+            c = max(0.0, min(1.0, (1.2 - dist) / (1.2 - 0.4)))                 # 0 at 1.2 m ... 1 at 0.4 m
+            f = 500.0 * 3.0 ** c                                               # 500 Hz ... 1500 Hz (log scale)
+            gain = min(0.9, 0.30 / max(dist, 0.33))                           # loudness ~ 1/distance (0.30 at 1 m, 0.6 at 0.5 m)
         if kind == "system": gain = 0.5
         pcm = self.wav(k, f, d, az, el)
         if kind == "system":                                                   # triple pulse

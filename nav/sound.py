@@ -41,9 +41,8 @@ def _elevation(mono, freq, dur, kind, el):
 def spatial_pcm(freq=800, dur=0.15, azimuth_deg=0.0, kind="beep", elevation_deg=0.0):
     """Float32 stereo (N,2), unit amplitude. azimuth: 0 ahead, -90 full left, +90 full right (ITD + ILD + head shadow).
     elevation: 0 level, + above, - below (pitch, brightness and an air layer; see _elevation)."""
-    freq = freq * 2 ** (max(-45.0, min(45.0, elevation_deg)) / 45.0 * 2.0 / 12.0) if abs(elevation_deg) >= EL_DEAD else freq
     a = min(1.0, max(0.0, (abs(elevation_deg) - EL_DEAD) / (45.0 - EL_DEAD)))
-    glide = math.copysign(0.14 * a, elevation_deg) if kind == "beep" else 0.0          # beeps glide up (above) / down (below); other kinds keep their own contour
+    glide = 0.0                                                                       # pitch is reserved for DISTANCE (closer = higher); elevation uses timbre only
     mono = _elevation(_tone(freq, dur, kind, glide), freq, dur, kind, elevation_deg)
     th = math.radians(max(-90, min(90, azimuth_deg))); s = abs(math.sin(th))
     delay = int(round(HEAD_R / C * (abs(th) + s) * SR))

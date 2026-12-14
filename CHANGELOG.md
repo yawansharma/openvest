@@ -150,3 +150,7 @@ Tested on-device (nav stopped briefly, restarted) on 24 frames from 4 recorded w
 ## 3-D sound and speed
 - Sound: cues carry an elevation (above/below the camera). Plain beep when level; above = higher pitch, rising glide, bright air layer; below = lower pitch, falling glide, dull layer; azimuth panning unchanged (straight ahead = both earbuds). `/test?...&el=40` to audition. Synthetic cues, not a measured HRTF; not validated by ear.
 - Speed: stereo matched at half resolution by default (`STEREO_SCALE=0.5`, 1.0 restores the old path), temporal filter on the small grid, lens check subsampled (was 36 ms). Live 5 fps -> 12-14 fps, latency ~190 -> 70-130 ms. 8-walk replay: 0 missed obstacle frames (as before), false-alarm frames 14 -> 27. A threaded stage-A/stage-B pipeline was tried and was slower (GIL/CPU contention): reverted. `tools/profile_pipeline.py` added.
+
+## Left / right / centre sound redesign + recording scenarios
+- Record page scenarios added: left_obstacles, right_obstacles, center_obstacles (to be recorded and analysed).
+- Obstacle beeps: left = left earbud only, right = right earbud only, centre = both. Pitch 500->1500 Hz as the obstacle goes 1.2->0.4 m, loudness ~ 1/distance. Elevation no longer shifts pitch (timbre only). Verified numerically (channels, rms, peak frequency); not by ear.
