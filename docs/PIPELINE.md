@@ -223,7 +223,7 @@ Code: `nav/arbiter.py`. Input: the cue list of the frame. Output: audio cues, sp
 ### 13.1 Gate
 Only cues with `zone == "ahead"` can make a sound; flank cues never do. A cue passes while `dist < range (+0.3 for drops) (+0.25 hysteresis while already on)`.
 
-### 13.2 Steer (the one instruction)
+### 13.2 Steer (guidance state; no sound or words by default)
 Active when a gated ahead-hazard is closer than `range` (1.0 m) and stays active until `range + 0.3 m` (hysteresis). It computes which side is free:
 * `clear[side]` = nearest flank cue distance on that side (9 m if none); `need = max(1.5, min(hazard distance + 0.5, 2.5))`; a side is OK if `clear ≥ need`;
 * neither side OK → **STOP** cue (warble) with the note "both sides blocked";
@@ -238,7 +238,8 @@ The steer cue is placed at azimuth ±40° so the beep is panned toward the way t
 * **Hysteresis:** a vanished cue is held for **0.6 s** before it ends.
 * **Ranking:** `WEIGHT[kind]·(0.3 + sev)` with weights system 1.2, stop 1.1, steer 1.0, drop 1.0, moving 0.95, overhead 0.9, obstacle 0.7; at most `MAX_CUES = 4` tracked; **only one continuing sound at a time — the most urgent obstacle** (steer/stop are separate guidance cues).
 * **Alarm state with hysteresis:** `sev ≥ 0.75` enters ALARM (beeps 30 % faster), leaves below 0.65.
-* **Speech (level 1, default via `SPEECH_LEVEL`):** "Move slightly left/right" when a steer starts; "Approaching obstacle in N metres, move X" when it has closed by ≥ 0.7 m (≥ 1.2 s apart); "Stop. Obstacle in N metres" (≥ 3 s apart); "Walk straight" 0.8 s after the guidance has ended for good (after ≥ 1 s of steering). Level 0 = sounds only; words are then reserved for system messages.
+* **Hazard speech is OFF by default (`SPEECH_LEVEL=0`, dashboard "Speech" button):** the hazard output is beeps only and silent when the path is clear; spoken words are reserved for system messages (start-up, vision lost, depth unreliable, heat / low power). The phrases below exist only at level 1:
+* **Speech level 1:** "Move slightly left/right" when a steer starts; "Approaching obstacle in N metres, move X" when it has closed by ≥ 0.7 m (≥ 1.2 s apart); "Stop. Obstacle in N metres" (≥ 3 s apart); "Walk straight" 0.8 s after the guidance has ended for good (after ≥ 1 s of steering). Level 0 = sounds only; words are then reserved for system messages.
 
 ## 14. Stage 11 — Sound and speech
 
@@ -246,7 +247,7 @@ The steer cue is placed at azimuth ±40° so the beep is panned toward the way t
 
 * **Separate process** reading JSON lines from stdin (`cues`, `system`, `say`, `volume`, `test`). The main process sends the *current* cue set every frame; the daemon expires them after **0.8 s (`TTL`)** — if the main process stalls, hazard sounds stop rather than repeating a stale warning, and the watchdog speaks.
 * **Rendering:** 48 kHz stereo in 20 ms chunks, soft clipper (`tanh`), written to `pw-cat` (PipeWire) with `--latency 40ms` and a tiny pipe so writes pace real time.
-* **Positions — three only** (`Engine.wav`): azimuth below −14° → **left earbud only**, above +14° → **right earbud only**, otherwise **both**. (`nav/sound.py` still contains a continuous ITD/ILD panning model; the live engine deliberately uses only these three clear positions.)
+* **Position — continuous and spatial** (`Engine.wav`, `nav/sound.py:spatial_pcm`): each beep is rendered binaurally for the object's bearing relative to the camera: interaural time difference (Woodworth model, head radius 8.75 cm), interaural level difference (up to 7 dB) and a head-shadow low-pass on the far ear, cached per 5° step. The camera only sees about ±35°, so the arbiter spreads the bearing over the whole left–right sound field (`pan = clip(2.5 × smoothed bearing, ±90°)`, `PAN_GAIN`): an object at the edge of the image sounds hard left or right. The bearing is smoothed (0.6 old + 0.4 new) so the beep does not jitter sideways. This is a frontal field: the cameras cannot see behind the wearer, so nothing is rendered behind.
 * **Sound table (`params`)** — frequency / duration / waveform / repeat period (seconds); period shortens with urgency `u`; alarms are 30 % faster:
   | kind | design |
   |---|---|
@@ -369,7 +370,7 @@ Fusion mode: depth ≈150 ms, ≈4.1 fps, latency ≈240 ms. At 5 fps and 0.4–
 
 1. **Depth-only hazard decisions** (detector display-only): geometry works for any obstacle shape and does not depend on a class list.
 2. **Corridor, not wedge, by default:** a constant-width lane matches the walker's body, and avoids alarms on objects that are merely to the side.
-3. **One sound at a time**, three earbud positions: minimises cognitive load; three positions are easier to tell apart than continuous panning (a design choice; the sounds themselves have not been validated by ear on the earbuds yet).
+3. **One sound at a time**, three earbud positions: minimises cognitive load. Position: continuous binaural panning of the object's bearing (an earlier version used three fixed positions). None of the sounds has been validated by ear on the earbuds yet.
 4. **Confirmation instead of single-frame decisions**, but only 2 frames inside 1 m: robust against flicker without adding noticeable delay when it matters.
 5. **Temporal filter accepts approaching changes immediately,** only large jumps need confirmation: delaying a real approach is more dangerous than flicker.
 6. **Fail loudly:** every degradation (vision, depth, heat, power, speed, helper) is spoken and/or pulsed.
