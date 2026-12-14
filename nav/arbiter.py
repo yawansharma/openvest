@@ -6,7 +6,18 @@ from nav.hazards import WEDGE, centre_band, near_m
 
 WEIGHT = {"system": 1.2, "stop": 1.1, "steer": 1.0, "drop": 1.0, "moving": 0.95, "overhead": 0.9, "obstacle": 0.7}
 MAX_CUES, HOLD_S = 4, 0.6
+SOUND_CENTRE_DEG, SOUND_HYST_DEG = 8.0, 2.5   # |bearing| below 8 deg = "centre" (both earbuds); measured on 3 left-obstacle walks: the old 18.6 deg band put 72% of left-side obstacles in BOTH ears
 PAN_GAIN = 2.5          # the camera sees only about +-35 deg: spread that over the full left-right sound field (+-90 deg) so direction is easy to hear
+
+
+def side_position(s):
+    """-90 left earbud only, 0 both, +90 right earbud only, with hysteresis so a bearing hovering at the boundary does not flip sides."""
+    a, pos, b, h = s.get("azs", s["az"]), s.get("pos"), SOUND_CENTRE_DEG, SOUND_HYST_DEG
+    if pos is None: pos = -90 if a < -b else 90 if a > b else 0
+    elif pos == 0: pos = -90 if a < -(b + h) else 90 if a > b + h else 0
+    elif pos == -90 and a > -(b - h): pos = 0 if a < b + h else 90
+    elif pos == 90 and a < b - h: pos = 0 if a > -(b + h) else -90
+    s["pos"] = pos; return pos
 
 
 def pan(az): return max(-90.0, min(90.0, az * PAN_GAIN))
@@ -111,7 +122,7 @@ class Arbiter:
                               f"az {s['az']:.0f} deg")
                 elif s["alarm"] != was_alarm:
                     self.emit("cue", f"{label(s)} -> {'ALARM (beeps faster)' if s['alarm'] else 'warn'} at {s['dist']:.1f} m", None, "")
-                qaz = -90 if s.get("azs", s["az"]) < -centre_band() else 90 if s.get("azs", s["az"]) > centre_band() else 0   # THREE clear positions: left earbud only / right earbud only / both (centre)
+                qaz = side_position(s)                                                                          # THREE clear positions: left earbud only / right earbud only / both (centre)
                 if s["kind"] != "steer": audio.append({"id": k, "kind": s["kind"], "az": qaz, "el": round(max(-70.0, min(70.0, s.get("els", 0.0))), 1), "urg": round(s["sev"], 2), "alarm": s["alarm"], "dist": round(s["dist"], 2)})
                 f, d, tone, per = params(s["kind"], s["sev"], s["alarm"])
                 gain_shown = 0.55 / (1 + 0.12 * max(0.0, s["dist"] - 1))

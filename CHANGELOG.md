@@ -154,3 +154,7 @@ Tested on-device (nav stopped briefly, restarted) on 24 frames from 4 recorded w
 ## Left / right / centre sound redesign + recording scenarios
 - Record page scenarios added: left_obstacles, right_obstacles, center_obstacles (to be recorded and analysed).
 - Obstacle beeps: left = left earbud only, right = right earbud only, centre = both. Pitch 500->1500 Hz as the obstacle goes 1.2->0.4 m, loudness ~ 1/distance. Elevation no longer shifts pitch (timbre only). Verified numerically (channels, rms, peak frequency); not by ear.
+
+## Left-obstacle recordings analysed
+- Relabelled walk_ground and walk31_outside as left_obstacles; walk_3 only its first 50 s (frames 1-425, `analysis_window.json`) is used.
+- Finding: obstacles were ahead-zone cues at bearings -23..+29 deg (no flank cues). The sound centre band was 18.6 deg, so 72% of sounds played in BOTH ears. Now +-8 deg with 2.5 deg hysteresis (left 46 / both 29 / right 25 %; the right share is real objects on the right, e.g. a standee at +22 deg in walk_3). Distances of played cues 0.43-0.99 m, covered by the 1.2->0.4 m pitch/loudness code. Not verified by ear.
