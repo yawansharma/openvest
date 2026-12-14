@@ -161,3 +161,6 @@ Tested on-device (nav stopped briefly, restarted) on 24 frames from 4 recorded w
 
 ## Learning from all left_obstacles walks (12 walks; walk_3 first 50 s only)
 1208 lane-ahead obstacle cues: bearing 5/25/50/75/95 % = -21/-16/-8/+5/+23 deg; left (<-8) 49 %, centre 29 %, right 22 %; distance 5/50/95 % = 0.49/0.69/0.92 m. Walks differ a lot (median bearing -17..+1 deg): outdoor pillar walks are clearly left, bench/board walks are mostly centre/right. Kept the 8 deg centre band (no clean split in the data); pitch/loudness distance range changed 1.2->0.4 m to 1.0->0.4 m to match the observed distances.
+
+## False-positive reduction + side objects
+- Phantoms (window glare, far walls) were small cluster masses; real obstacles large. SOLID_PX 2500 -> 5000 (largest value with 0 misses on the 8 labelled walks; false-alarm frames 27 -> 13). Next-nearest solid cluster is tried (CLUSTER_TRIES=3). Side objects within 1.0 m now sound in their own earbud (SIDE_RANGE_M). On the 22 left/right recordings sound frames fell 35-38 % -> 24-25 % and side agreement rose ~60 % -> 75 %. Not all false positives are removed (9 frames remain on the clear walk 184429; blur and window edges still trigger occasionally); not verified by ear.

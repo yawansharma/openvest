@@ -2,7 +2,7 @@
 Input: raw cues from perception. Output: cues for the audio engine + optional sparse speech + events for the dashboard."""
 import math
 from nav.audio_daemon import params
-from nav.hazards import WEDGE, centre_band, near_m
+from nav.hazards import WEDGE, centre_band, near_m, SIDE_RANGE_M
 
 WEIGHT = {"system": 1.2, "stop": 1.1, "steer": 1.0, "drop": 1.0, "moving": 0.95, "overhead": 0.9, "obstacle": 0.7}
 MAX_CUES, HOLD_S = 4, 0.6
@@ -155,12 +155,12 @@ class Gate:
     def __init__(self): self.on = set()
 
     def filter(self, cues):
-        """Only the WEDGE counts: flank cues (left/right of it) are context for steering, never sounds. Beyond the wedge range = not an obstacle."""
+        """The wedge sounds up to its range; objects BESIDE it (left / right flank) sound only when really close (SIDE_RANGE_M), each in its own earbud."""
         out, on = [], set()
         for c in cues:
-            if c["zone"] != "ahead": continue
             key = (c["zone"], c["kind"])
-            lim = WEDGE["range_m"] + (0.3 if c["kind"] == "drop" else 0) + (0.25 if key in self.on else 0)
+            rng = WEDGE["range_m"] if c["zone"] == "ahead" else SIDE_RANGE_M
+            lim = rng + (0.3 if c["kind"] == "drop" else 0) + (0.25 if key in self.on else 0)
             if c["dist"] < lim: out.append(c); on.add(key)
         self.on = on
         return out

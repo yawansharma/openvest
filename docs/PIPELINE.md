@@ -185,6 +185,12 @@ The result is cached per frame (the depth array identity is the key) because sev
 * **Wedge (alternative):** angular fan ±20°, radial range, flanks +25°.
 Anything outside the counted region is "not an obstacle" for sound purposes (it is still drawn in blue-grey on the overlay).
 
+### 9.2b False-positive rules learned from the recordings (current)
+* **Solid mass doubled to 5000 px** (was 2500). Measured on the 8 labelled walks: SOLID_PX 2500 → 13 false-alarm frames at 5000 (27 → 13 at the half-resolution stereo setting), 0 missed obstacle frames; 6500 and above start missing a small real obstacle (6 frames), so 5000 is the largest value with zero misses. Cue-level statistics: real obstacle masses have a median closed mass of 36 000 px, phantoms 6 000 px.
+* **Next-nearest cluster (`CLUSTER_TRIES` = 3):** if the nearest cluster is a small phantom (window glare, far wall) the next-nearest *solid* one is tried, so a real object behind a phantom is no longer hidden.
+* **Side objects (`SIDE_RANGE_M` = 1.0):** objects beside the lane (flank zones) now sound too, only within 1.0 m (+0.25 hysteresis), each in its own earbud; severity for them ramps over near → 1.3 m. Effect on the 22 left/right recordings: sound frames 35 → 25 % (left walks) and 38 → 24 % (right walks); the share of side-correct sounds rose from about 60 % to 75 % (left walks: left 465 / right 154; right walks: right 576 / left 195). No unlabelled ground truth exists for these walks, so this is a proxy; a visual check of sampled cue masks showed mostly real objects (chairs, desk edges, pillars) with a few doubtful frames left (blur, window edges).
+* Tools: `tools/cuestats.py` (per-cue appearance statistics), `tools/cluster_view.py` (shows which pixels make the cue), `tools/soundcount.py` (sound frames and side split on any walks), `tools/evalold.sh` (the 8 labelled walks).
+
 ### 9.3 Cue per sector (`analyse_cues`)
 For each of `left` (flank), `ahead` (lane), `right` (flank):
 1. need ≥ `MIN_POINTS = 90` candidate pixels;
@@ -363,7 +369,7 @@ Fusion mode: depth ≈150 ms, ≈4.1 fps, latency ≈240 ms. At 5 fps and 0.4–
 | temporal | alpha / hold / tol | 0.4 / 2 / 0.75 px or 5 % | `TemporalFilter` |
 | obstacle | base height / σ-factor / H_MAX | 0.15 m / 2.5 / 2.0 m | hazards.py |
 | obstacle | blob min area / side / fill | 600 px / 22 px / 0.35 | hazards.py |
-| obstacle | solid mass | 2500 px at 1.15 m (∝ 1/d², floor 600) | `_solid` |
+| obstacle | solid mass | 5000 px (∝ 1/d² beyond 1.15 m, floor 600), env `SOLID_PX` | `_solid` |
 | region | corridor half-width / range / flank | 0.6 m / 1.0 m / +0.9 m to 3 m | `WEDGE` |
 | severity | near / far | 0.6 m / 1.0 m | `near_m`, `ramp` |
 | arbiter | confirm | 2 hits (<1 m) / 3 hits | arbiter.py |

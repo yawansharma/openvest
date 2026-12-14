@@ -1,5 +1,5 @@
 """Turn depth + detections into hazards and decide what to say. Pure logic (no hardware) so it is testable."""
-import math, collections
+import math, os, collections
 import cv2
 import numpy as np
 
@@ -135,7 +135,7 @@ def ramp(d, near, far):
     return float(np.clip((far - d) / (far - near), 0.0, 1.0))
 
 
-SOLID_PX = 2500          # largest connected mass of the nearest cluster, at <= 1.15 m (recorded walks: real obstacles p10 5300 px, clear-walk phantoms p95 1900 px)
+SOLID_PX = int(os.environ.get('SOLID_PX', 5000)); CLUSTER_TRIES = int(os.environ.get('CLUSTER_TRIES', 3)); SIDE_RANGE_M = float(os.environ.get('SIDE_RANGE_M', 1.0))          # largest connected mass of the nearest cluster, at <= 1.15 m (recorded walks: real obstacles p10 5300 px, clear-walk phantoms p95 1900 px)
 
 
 def _solid(m, sel, d):
@@ -147,7 +147,7 @@ def _solid(m, sel, d):
     return n > 1 and int(st[1:, cv2.CC_STAT_AREA].max()) >= need
 
 
-def analyse_cues(depth, geo, proj=None):
+def analyse_cues(depth, geo, proj=None, dbg=None):
     """Nearest solid cluster per sector -> cues dict(kind, az, dist, sev, zone). 'ahead' cues exist ONLY inside the wedge and within range;
     left/right cues are flank context for choosing the free side (they are never played as sounds)."""
     F, X, Hh = proj if proj is not None else geo.project(depth)
@@ -156,16 +156,22 @@ def analyse_cues(depth, geo, proj=None):
     for name, m in (("left", ok & flank & (X < 0)), ("ahead", ok & ahead), ("right", ok & flank & (X > 0))):
         if m.sum() < MIN_POINTS: continue
         rr, x, f, hh = r[m], X[m], F[m], Hh[m]
-        sel = rr <= np.percentile(rr, 3) + 0.4                        # nearest cluster: within 0.4 m of the 3rd-percentile range
-        if sel.sum() < max(25, MIN_POINTS // 3): continue
+        left = np.ones(rr.shape, bool); sel = None
+        for _ in range(CLUSTER_TRIES):                                # nearest SOLID cluster: a small phantom in front must not hide a real object behind it
+            if left.sum() < MIN_POINTS: break
+            s_ = left & (rr <= np.percentile(rr[left], 3) + 0.4)      # nearest cluster: within 0.4 m of the 3rd-percentile range
+            if s_.sum() >= max(25, MIN_POINTS // 3) and _solid(m, s_, float(np.median(rr[s_]))): sel = s_; break   # fragments / edge strips are not obstacles
+            left &= ~s_
+        if sel is None: continue
         d = float(np.median(rr[sel]))
-        if not _solid(m, sel, d): continue                            # fragments / edge strips are not obstacles (measured on recorded walks)
         az = math.degrees(math.atan2(float(np.median(x[sel])), float(np.median(f[sel]))))
         hs = hh[sel]
         el = math.degrees(math.atan2(float(np.median(hs)) - geo.cam_height, float(np.median(f[sel]))))   # vertical bearing of the object's centre relative to the camera (+ above, - below)
         overhead = float(np.percentile(hs, 5)) > 0.5 and float((hs < 0.6).mean()) < 0.3 and d >= 1.8   # inside 1.8 m everything is an obstacle
-        sev = ramp(d, near_m(), WEDGE["range_m"]) if name == "ahead" else ramp(d, 1.0, WEDGE["flank_range_m"])
+        sev = ramp(d, near_m(), WEDGE["range_m"]) if name == "ahead" else ramp(d, near_m(), SIDE_RANGE_M + 0.3)       # side objects sound only when really close (SIDE_RANGE_M)
         cues.append({"kind": "overhead" if overhead else "obstacle", "az": az, "el": el, "dist": d, "sev": sev, "zone": name})
+        if dbg is not None:
+            ys, xs = np.nonzero(m); k = np.zeros(m.shape, bool); k[ys[sel], xs[sel]] = True; dbg.append((name, k))
     return cues
 
 
