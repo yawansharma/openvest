@@ -24,4 +24,4 @@ class Speaker:
     def set_cues(self, cues): self._send({"op": "cues", "cues": cues})
     def set_system(self, on): self._send({"op": "system", "on": bool(on)})
     def set_volume(self, v): self._send({"op": "volume", "v": v})
-    def test(self, kind, az=0, urg=0.6, alarm=False): self._send({"op": "test", "kind": kind, "az": az, "urg": urg, "alarm": alarm})
+    def test(self, kind, az=0, urg=0.6, alarm=False, el=0): self._send({"op": "test", "kind": kind, "az": az, "el": el, "urg": urg, "alarm": alarm})

@@ -162,9 +162,10 @@ def analyse_cues(depth, geo, proj=None):
         if not _solid(m, sel, d): continue                            # fragments / edge strips are not obstacles (measured on recorded walks)
         az = math.degrees(math.atan2(float(np.median(x[sel])), float(np.median(f[sel]))))
         hs = hh[sel]
+        el = math.degrees(math.atan2(float(np.median(hs)) - geo.cam_height, float(np.median(f[sel]))))   # vertical bearing of the object's centre relative to the camera (+ above, - below)
         overhead = float(np.percentile(hs, 5)) > 0.5 and float((hs < 0.6).mean()) < 0.3 and d >= 1.8   # inside 1.8 m everything is an obstacle
         sev = ramp(d, near_m(), WEDGE["range_m"]) if name == "ahead" else ramp(d, 1.0, WEDGE["flank_range_m"])
-        cues.append({"kind": "overhead" if overhead else "obstacle", "az": az, "dist": d, "sev": sev, "zone": name})
+        cues.append({"kind": "overhead" if overhead else "obstacle", "az": az, "el": el, "dist": d, "sev": sev, "zone": name})
     return cues
 
 
@@ -172,8 +173,8 @@ def floor_cues(floor):
     """Floor analysis (nav/floor.py) -> cues. A drop is warned a bit earlier than an obstacle (guide 6.5); a step is treated like an obstacle."""
     cues = []
     if not floor: return cues
-    if floor.get("drop"): cues.append({"kind": "drop", "az": 0.0, "dist": float(floor["drop"][0]), "sev": ramp(floor["drop"][0], near_m(), WEDGE["range_m"] + 0.3), "zone": "ahead"})
-    if floor.get("step_up"): cues.append({"kind": "obstacle", "az": 0.0, "dist": float(floor["step_up"][0]), "sev": ramp(floor["step_up"][0], near_m(), WEDGE["range_m"]), "zone": "ahead", "note": "step"})
+    if floor.get("drop"): cues.append({"kind": "drop", "az": 0.0, "el": -40.0, "dist": float(floor["drop"][0]), "sev": ramp(floor["drop"][0], near_m(), WEDGE["range_m"] + 0.3), "zone": "ahead"})
+    if floor.get("step_up"): cues.append({"kind": "obstacle", "az": 0.0, "el": -40.0, "dist": float(floor["step_up"][0]), "sev": ramp(floor["step_up"][0], near_m(), WEDGE["range_m"]), "zone": "ahead", "note": "step"})
     return cues
 
 

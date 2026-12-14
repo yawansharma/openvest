@@ -1,5 +1,5 @@
 """Stereo depth from the saved calibration, computed on the camera's low-res stream."""
-import os, numpy as np, cv2
+import os, math, numpy as np, cv2
 from concurrent.futures import ThreadPoolExecutor
 
 CALIB = os.path.join(os.path.dirname(__file__), "..", "calibration", "stereo_calib.npz")
@@ -63,8 +63,39 @@ class StereoDepth:
             mode=cv2.STEREO_SGBM_MODE_SGBM)
         # Two horizontal strips matched in parallel (measured 99 ms -> 65 ms; 3-4 strips were slower on the Pi 5).
         self.sgbm = [mk(), mk()]; self.pool = ThreadPoolExecutor(2); self.overlap = 12
+        # Reduced-resolution matching (speed): match at `scale` x the working size, with proportionally fewer disparities, then bring the disparity
+        # back to full size in full-size pixel units. The cost of SGBM is ~ pixels x disparities, so 0.5 is ~7x cheaper.
+        self.scale = float(os.environ.get("STEREO_SCALE", "0.5"))
+        if self.scale < 0.999:
+            self.nd = max(16, int(math.ceil(max_disp * self.scale / 16.0)) * 16)                    # numDisparities must be a multiple of 16
+            BS2 = int(os.environ.get("STEREO_BLOCK_SMALL", "5"))
+            mk2 = lambda: cv2.StereoSGBM_create(minDisparity=0, numDisparities=self.nd, blockSize=BS2, P1=8 * BS2 * BS2, P2=32 * BS2 * BS2,
+                                                uniquenessRatio=12, speckleWindowSize=max(20, int(80 * self.scale ** 2)), speckleRange=2, disp12MaxDiff=1,
+                                                mode=cv2.STEREO_SGBM_MODE_SGBM)
+            self.sgbm_s = [mk2(), mk2()]
+            # max_disp / min_depth stay as in full-resolution mode: a surface closer than the old limit is still "failed match", not an obstacle
         self.photo = os.environ.get('STEREO_PHOTO', 'none'); self.rng = np.random.RandomState(1); self.fusion = None; self.fit_prev = None; self.curve_prev = None; self.mode, self.want, self.relnet, self.fusion_error, self.dbg = 'raw', 'raw', None, None, None; self.relpool = ThreadPoolExecutor(1)
         self.tf, self.blur = TemporalFilter(), int(os.environ.get('STEREO_BLUR', '0'))          # blur: optional gaussian kernel (odd) on the matched images
+
+    def match_small(self, gl, gr):
+        """SGBM at reduced resolution -> disparity at full size in FULL-size pixel units (NaN = unknown).
+        Invalid pixels are excluded when interpolating (normalised bilinear) so edges of valid regions are not smeared."""
+        s = self.scale; Hf, Wf = gl.shape
+        a = cv2.resize(gl, None, fx=s, fy=s, interpolation=cv2.INTER_AREA); b = cv2.resize(gr, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
+        H, ov = a.shape[0], max(6, int(self.overlap * s)); mid = H // 2
+        top = self.pool.submit(self.sgbm_s[0].compute, a[:mid + ov], b[:mid + ov]); bot = self.sgbm_s[1].compute(a[mid - ov:], b[mid - ov:])
+        d = np.vstack([top.result()[:mid], bot[ov:]]).astype(np.float32) / 16.0
+        valid = (d > 1.0) & (d < min(self.nd - 3.0, (self.max_disp - 3.0) * s))
+        return np.where(valid, d / s, np.nan).astype(np.float32)                                    # small grid, FULL-size pixel units, NaN = unknown
+
+    @staticmethod
+    def upsample(ds, shape):
+        """Small disparity map -> full size; invalid pixels are excluded from the interpolation (normalised bilinear) so valid regions keep sharp borders."""
+        Hf, Wf = shape; valid = np.isfinite(ds).astype(np.float32)
+        num = cv2.resize(np.nan_to_num(ds) * valid, (Wf, Hf), interpolation=cv2.INTER_LINEAR); den = cv2.resize(valid, (Wf, Hf), interpolation=cv2.INTER_LINEAR)
+        with np.errstate(invalid="ignore", divide="ignore"): out = num / den
+        out[den < 0.75] = np.nan
+        return out
 
     def rectify(self, left_bgr, right_bgr):
         return cv2.remap(left_bgr, *self.m1, cv2.INTER_LINEAR), cv2.remap(right_bgr, *self.m2, cv2.INTER_LINEAR)
@@ -172,11 +203,18 @@ class StereoDepth:
         gr = cv2.cvtColor(r[self.y0:self.y1], cv2.COLOR_BGR2GRAY)
         if self.photo != "none": gr = self.equalise(gl, gr)
         if self.blur: gl, gr = cv2.GaussianBlur(gl, (self.blur, self.blur), 0), cv2.GaussianBlur(gr, (self.blur, self.blur), 0)
-        H, ov = gl.shape[0], self.overlap; mid = H // 2
-        top = self.pool.submit(self.sgbm[0].compute, gl[:mid + ov], gr[:mid + ov])
-        bot = self.sgbm[1].compute(gl[mid - ov:], gr[mid - ov:])
-        disp = np.vstack([top.result()[:mid], bot[ov:]]).astype(np.float32) / 16.0
-        disp[disp <= 1.0] = np.nan
+        tf_done = False
+        if self.scale < 0.999:
+            disp = self.match_small(gl, gr)
+            if self.mode != "fusion" and rel is None and self.tf is not None:              # raw mode: filter on the small grid (4x fewer pixels), then upsample
+                disp = self.tf.update(disp); tf_done = True
+            disp = self.upsample(disp, gl.shape)
+        else:
+            H, ov = gl.shape[0], self.overlap; mid = H // 2
+            top = self.pool.submit(self.sgbm[0].compute, gl[:mid + ov], gr[:mid + ov])
+            bot = self.sgbm[1].compute(gl[mid - ov:], gr[mid - ov:])
+            disp = np.vstack([top.result()[:mid], bot[ov:]]).astype(np.float32) / 16.0
+            disp[disp <= 1.0] = np.nan
         disp[disp >= self.max_disp - 3.0] = np.nan          # pinned at the search limit (~0.4 m) = failed match, not a surface (22% of 'obstacles' on the first 8 test walks)
         self.fusion = None; self.dbg = None
         if rel is None and self.mode == "fusion" and self.relnet is not None:
@@ -187,7 +225,7 @@ class StereoDepth:
             raw_disp = disp
             disp, self.fusion = self.fuse(disp, rel)
             self.dbg = (raw_disp, rel)          # for the dashboard's raw / neural panels (references only, nothing is copied)
-        if self.tf is not None: disp = self.tf.update(disp)
+        if self.tf is not None and not tf_done: disp = self.tf.update(disp)
         depth = np.full(self.size[::-1], np.nan, np.float32)
         with np.errstate(divide="ignore", invalid="ignore"):
             depth[self.y0:self.y1] = self.f * self.B / disp

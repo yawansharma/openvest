@@ -99,8 +99,9 @@ Implemented in `nav/depth.py` (`StereoDepth`, `TemporalFilter`).
 * **Algorithm:** OpenCV `StereoSGBM` (semi-global block matching), single-pass `SGBM` mode.
 * **Parameters:** `numDisparities = 80`, `blockSize = 5`, `P1 = 8·5² = 200`, `P2 = 32·5² = 800` (smoothness penalties for ±1 and larger disparity jumps), `uniquenessRatio = 12`, `speckleWindowSize = 80`, `speckleRange = 2`, `disp12MaxDiff = 1` (left–right consistency check).
 * **Search range → minimum distance:** with 80 disparities the nearest measurable surface is `f·B/(80−1) ≈ 0.406 m`. Anything closer cannot be matched and is *not* reported as an obstacle by this stage (see §20).
+* **Reduced-resolution matching (default since the speed work, `STEREO_SCALE=0.5`; `1.0` = the old full-resolution path):** the rectified greys are halved (INTER_AREA), matched with 48 disparities (80·0.5 rounded up to a multiple of 16) in two parallel strips, the disparity is multiplied back to full-size pixel units, the temporal filter runs on the small grid (4× fewer pixels), and the map is upsampled with *normalised* bilinear interpolation (invalid pixels do not take part, so valid regions keep sharp borders; pixels with < 75 % valid support stay unknown). The pinned-at-the-limit and minimum-distance rules are unchanged (0.406 m). Cost: SGBM 75 ms → 11 ms, temporal filter 12 ms → 2 ms. Accuracy on the 8 walks: missed obstacle frames 0 (unchanged), false-alarm frames 14 → 27 (≈2 % of frames, mostly short runs on two blurred walks). Disparity resolution is coarser (a half-pixel step is a full pixel at full size), so far-range depth is a little noisier.
 * **Matched band:** rows `0.12·H … 1.0·H` in the live service (the lower rows contain the floor, needed for levelling and floor hazards); the sky/ceiling strip above is skipped to save time.
-* **Speed (Pi 5 CPU):** the band is split into **two horizontal strips matched in parallel on two threads with a 12-row overlap** (measured 99 ms → 65 ms; 3–4 strips were slower).
+* **Speed at full resolution (`STEREO_SCALE=1.0`, Pi 5 CPU):** the band is split into **two horizontal strips matched in parallel on two threads with a 12-row overlap** (measured 99 ms → 65 ms; 3–4 strips were slower).
 * **Output:** disparity `/16` (SGBM fixed point), float32.
 
 ### 5.2 Invalidation (what is *not* trusted)
@@ -259,6 +260,7 @@ The steer cue is placed at azimuth ±40° so the beep is panned toward the way t
   | moving | 750+250u Hz, 0.22 s warble |
   | system | 300 Hz, 0.14 s harmonic tone, played as a **triple pulse**, repeats every 1.2 s while the fault lasts |
   8 ms fade in/out removes clicks; distant cues are quieter (`gain = 0.40/(1+0.12·max(0, dist−1))`).
+* **Elevation (3-D position):** every cue also carries a vertical bearing `el` = atan2(median object height − camera height, distance) in degrees (+ above, − below the camera; floor steps and drops are fixed at −40°). The arbiter smooths it (0.6/0.4) and the engine renders it in 10° steps. Within ±12° the beep is plain (**straight ahead = both earbuds, level**). Beyond that, three cues grow with |el| (full strength at 45°): **pitch** ±2 semitones, a **glide** (beeps rise 14 % across the beep for above, fall for below), and a **timbre** change: above adds an octave partial plus a bright 7.5 kHz noise layer, below adds a dull 300–2500 Hz layer. Elevation and azimuth combine (a left-above object is panned left and bright/rising). Honest limits: this is a synthetic stand-in for pinna/HRTF filtering, not a measured HRTF; earbud vertical localisation is weak and varies per person, so treat pitch/brightness as a learnable code. Not validated by ear. `GET /test?kind=obstacle&az=0&el=40` plays any position.
 * **Speech:** `espeak-ng -s 175 -v en-us`, resampled to 48 kHz and mixed at 0.9. **Beeps duck to 35 % while speaking.** Priorities 0 (system/urgent) … 3; a higher-priority phrase interrupts, a lower one waits (kept ≤ 2 s). Mute (`/mute`) keeps logging decisions.
 * **Why Bluetooth latency matters:** the 40 ms stream latency is only the Pi side; the earbuds add 100–250 ms.
 
@@ -318,7 +320,26 @@ The 4 remaining clear-walk events: two real near objects (0.8 m table, 0.9 m cha
 ### Still-camera jitter findings
 Clean still clip, chair ≈ 1 m: disparity std 0.23 px raw / 0.16 px filtered / 0.20 px neural-alone / 0.16 px fusion; nearest distance ahead 0.99 m ± 1.1 cm; no cue switching. The remaining visible flicker is holes switching on/off (~2 % of pixels per frame) and occasional jumps; it does not affect decisions. A walking-time (motion-compensated) filter was considered and judged unnecessary given the measured decision stability.
 
-## 18. Timing budget
+## 18. Timing budget and optimisation survey
+
+### Optimisation survey (what was measured and what was done)
+Per-stage profile of the real pipeline on recorded frames: `python3 -I tools/profile_pipeline.py captures/walks/<walk> 40` (stop the service first for clean numbers; `STEREO_SCALE` selects the path).
+
+| stage | full-res (old), ms | now (scale 0.5), ms | notes |
+|---|---|---|---|
+| rectify (2 colour remaps) | 4.8 | 4.8 | could be done on grey only |
+| SGBM | 75 | 11 | the dominant cost; cost ∝ pixels × disparities |
+| temporal filter | 12 | 2 | now on the small grid |
+| upsample | – | 2 | |
+| projection | 3.5 | 3.5 | |
+| obstacle_ok | 6.3 | 5.9 | |
+| zones / floor / cues | 4.6 / 3.9 / 8.3 | same | |
+| **sequential total** | **120** (8 fps) | **47** (21 fps) | |
+Found and fixed in the live loop: the covered-lens check computed mean+std of both full colour frames (36 ms) — now on a 4× subsample (4.6 ms). Dashboard `valid fraction` subsampled.
+Tried and rejected: running stereo (stage A) and decisions (stage B) on separate threads — measured *slower* (11.5 fps, latency 190 ms) because both stages are numpy/OpenCV code contending for the Python GIL and 4 cores; reverted.
+**Live result: 5 fps / 190 ms → 12–14 fps / 70–130 ms** (lower while the dashboard is open: its drawing thread takes CPU). The Hailo-8 is not the bottleneck (YOLO 12 ms; ~60 ms with the depth network). The limits are now the **Pi 5 CPU** (4 cores, 2 GB, already at max clock; the SoC also throttles on the weak power supply) and the **camera frame rate** (requested 20 fps). Remaining candidates, not done: run projection/obstacle extraction on the half-resolution depth (≈4× cheaper, needs the pixel-area thresholds re-tuned and re-evaluated), grey-only rectification, moving the stereo matching to a native thread-free implementation, and a faster SoC (Pi 5 is the only supported board for this HAT).
+
+### Timing budget (before the speed work)
 
 Raw-stereo mode on the Pi 5 (2 GB), 656×492:
 | stage | ms |

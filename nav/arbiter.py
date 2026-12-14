@@ -88,7 +88,7 @@ class Arbiter:
             st = self.cues.get(key)
             if st is None:
                 st = self.cues[key] = {"hits": 0, "sev": c["sev"], "alarm": False, "active": False, "spoken_at": -1e9, "spoken_alarm": False, "kind": c["kind"]}
-            st["hits"] += 1; st["sev"] = 0.5 * st["sev"] + 0.5 * c["sev"]; st["dist"] = c["dist"] if st["hits"] <= 1 else 0.5 * st.get("dist", c["dist"]) + 0.5 * c["dist"]; st["az"], st["seen"] = c["az"], now; st["azs"] = c["az"] if st["hits"] <= 1 else 0.6 * st.get("azs", c["az"]) + 0.4 * c["az"]      # smoothed bearing: the beep must not jitter sideways
+            st["hits"] += 1; st["sev"] = 0.5 * st["sev"] + 0.5 * c["sev"]; st["dist"] = c["dist"] if st["hits"] <= 1 else 0.5 * st.get("dist", c["dist"]) + 0.5 * c["dist"]; st["az"], st["seen"] = c["az"], now; st["azs"] = c["az"] if st["hits"] <= 1 else 0.6 * st.get("azs", c["az"]) + 0.4 * c["az"]; e = c.get("el", 0.0); st["els"] = e if st["hits"] <= 1 else 0.6 * st.get("els", e) + 0.4 * e      # smoothed bearing: the beep must not jitter sideways
             st["note"] = c.get("note", ""); seen.add(key)
         for key in list(self.cues):
             st = self.cues[key]
@@ -112,9 +112,9 @@ class Arbiter:
                 elif s["alarm"] != was_alarm:
                     self.emit("cue", f"{label(s)} -> {'ALARM (beeps faster)' if s['alarm'] else 'warn'} at {s['dist']:.1f} m", None, "")
                 qaz = round(pan(s.get("azs", s["az"])), 1)                                              # continuous position: where the object is relative to the camera
-                if s["kind"] != "steer": audio.append({"id": k, "kind": s["kind"], "az": qaz, "urg": round(s["sev"], 2), "alarm": s["alarm"], "dist": round(s["dist"], 2)})
+                if s["kind"] != "steer": audio.append({"id": k, "kind": s["kind"], "az": qaz, "el": round(max(-70.0, min(70.0, s.get("els", 0.0))), 1), "urg": round(s["sev"], 2), "alarm": s["alarm"], "dist": round(s["dist"], 2)})
                 f, d, tone, per = params(s["kind"], s["sev"], s["alarm"])
-                summary.append({"id": k, "kind": s["kind"], "az": qaz if s["kind"] != "steer" else round(s["az"]), "dist": round(s["dist"], 1), "urg": round(s["sev"], 2), "alarm": s["alarm"],
+                summary.append({"id": k, "kind": s["kind"], "az": qaz if s["kind"] != "steer" else round(s["az"]), "el": round(s.get("els", 0.0)), "dist": round(s["dist"], 1), "urg": round(s["sev"], 2), "alarm": s["alarm"],
                                 "tone": tone, "freq": round(f), "period_s": round(per, 2), "gain": round(0.55 / (1 + 0.12 * max(0.0, s["dist"] - 1)), 2)})
                 txt = self.words(s, now) if speech_level >= 1 else None
                 if txt: speech.append((1, txt, k))

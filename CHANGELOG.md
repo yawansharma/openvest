@@ -146,3 +146,7 @@ Tested on-device (nav stopped briefly, restarted) on 24 frames from 4 recorded w
 ## Beeps-only, spatial output
 - Hazard output is now beeps only: `SPEECH_LEVEL` default 0, so no "Move left/right", "Approaching…", "Stop…" or "Walk straight" phrases (spoken words remain for system messages: start-up, vision lost, depth unreliable, heat/low power). Silent when the path is clear (unchanged).
 - Beeps are rendered binaurally at the object's bearing (continuous, ITD + ILD + head shadow, 5 deg steps) instead of three fixed positions; the bearing is smoothed and scaled x2.5 (camera sees ~+-35 deg) to fill the left-right field. Verified numerically (level difference monotonic with bearing, 0 dB straight ahead, up to ~12 dB at the edges); NOT verified by ear.
+
+## 3-D sound and speed
+- Sound: cues carry an elevation (above/below the camera). Plain beep when level; above = higher pitch, rising glide, bright air layer; below = lower pitch, falling glide, dull layer; azimuth panning unchanged (straight ahead = both earbuds). `/test?...&el=40` to audition. Synthetic cues, not a measured HRTF; not validated by ear.
+- Speed: stereo matched at half resolution by default (`STEREO_SCALE=0.5`, 1.0 restores the old path), temporal filter on the small grid, lens check subsampled (was 36 ms). Live 5 fps -> 12-14 fps, latency ~190 -> 70-130 ms. 8-walk replay: 0 missed obstacle frames (as before), false-alarm frames 14 -> 27. A threaded stage-A/stage-B pipeline was tried and was slower (GIL/CPU contention): reverted. `tools/profile_pipeline.py` added.

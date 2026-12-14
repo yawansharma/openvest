@@ -38,21 +38,22 @@ class Engine:
         self.speech, self.speech_pri, self.pending = None, 9, {}
         self.volume, self.cache = 1.0, {}
 
-    def wav(self, kind, f, d, az):
+    def wav(self, kind, f, d, az, el=0.0):
         """Continuous spatial position, -90 = hard left ... 0 = straight ahead ... +90 = hard right (interaural time + level difference + head shadow
         from nav/sound.py), quantised to 5 degrees for the cache."""
         az = int(round(max(-90.0, min(90.0, float(az))) / 5.0)) * 5
-        key = (kind, int(f / 20), round(d, 2), az)
+        el = int(round(max(-70.0, min(70.0, float(el))) / 10.0)) * 10
+        key = (kind, int(f / 20), round(d, 2), az, el)
         if key not in self.cache:
-            if len(self.cache) > 800: self.cache.clear()
-            self.cache[key] = spatial_pcm(f, d, az, kind)
+            if len(self.cache) > 1500: self.cache.clear()
+            self.cache[key] = spatial_pcm(f, d, az, kind, el)
         return self.cache[key]
 
-    def beep(self, kind, az, urg, alarm, dist, now):
+    def beep(self, kind, az, urg, alarm, dist, now, el=0.0):
         f, d, k, per = params(kind, urg, alarm)
         gain = 0.40 / (1 + 0.12 * max(0.0, dist - 1.0))                       # distant cues quieter (guide 9.2)
         if kind == "system": gain = 0.5
-        pcm = self.wav(k, f, d, az)
+        pcm = self.wav(k, f, d, az, el)
         if kind == "system":                                                   # triple pulse
             gap = np.zeros((int(0.05 * SR), 2), np.float32)
             pcm = np.concatenate([pcm, gap, pcm, gap, pcm])
@@ -70,7 +71,7 @@ class Engine:
                 if k not in live: del self.next_t[k]
             for k, c in live.items():
                 if now >= self.next_t.get(k, 0):
-                    per = self.beep(c["kind"], c["az"], c["urg"], c["alarm"], c.get("dist", 3), now)
+                    per = self.beep(c["kind"], c["az"], c["urg"], c["alarm"], c.get("dist", 3), now, c.get("el", 0.0))
                     self.next_t[k] = now + per
             speaking = self.speech is not None
             out = np.zeros((CH, 2), np.float32); keep = []
@@ -112,7 +113,7 @@ def control(eng):
             elif op == "volume":
                 eng.volume = float(m["v"])
             elif op == "test":
-                with eng.lock: eng.beep(m["kind"], m.get("az", 0), m.get("urg", 0.6), m.get("alarm", False), m.get("dist", 2), time.monotonic())
+                with eng.lock: eng.beep(m["kind"], m.get("az", 0), m.get("urg", 0.6), m.get("alarm", False), m.get("dist", 2), time.monotonic(), m.get("el", 0.0))
             elif op == "say":
                 pcm = synth(m["text"]); pri = int(m.get("pri", 3))
                 if pcm is None: continue

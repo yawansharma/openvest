@@ -345,10 +345,10 @@ def pipeline():
             tw = time.perf_counter(); pair, ver = frames.get(ver)
             if pair is None: continue
             lf, rf, ts = pair; T = {"capture_wait": (time.perf_counter() - tw) * 1000}
-            bad = any(f.mean() < 10 or f.std() < 5 for f in (lf, rf)) or time.time() < S.force_blind   # covered / dead / black lens
+            bad = any((lambda g: g.mean() < 10 or g.std() < 5)(f[::4, ::4]) for f in (lf, rf)) or time.time() < S.force_blind   # covered / dead / black lens
             S.cam_bad = S.cam_bad + 1 if bad else 0
             t = time.perf_counter(); depth, rect = sd.compute(lf, rf); T["depth"] = (time.perf_counter() - t) * 1000
-            S.valid_frac = float(np.isfinite(depth[sd.y0:sd.y1]).mean())
+            S.valid_frac = float(np.isfinite(depth[sd.y0:sd.y1:2, ::2]).mean())
             rects.put(rect)                                   # NPU works on this frame while we do the maths below
             t = time.perf_counter(); proj = geo.project(depth); zones = analyse_zones(depth, geo, proj); T["zones"] = (time.perf_counter() - t) * 1000
             S.depth = depth
@@ -525,8 +525,8 @@ class H(BaseHTTPRequestHandler):
                 emit("info", "speech level " + ("1: sparse hazard words + sounds" if S.verbosity else "0: sounds only (words for system messages)")); self._send(200, "text/plain", b"ok")
             elif path == "/test":
                 kv = dict(x.split("=") for x in q.split("&") if "=" in x)
-                SPEAKER.test(kv.get("kind", "obstacle"), float(kv.get("az", 0)), float(kv.get("urg", 0.6)), kv.get("alarm") == "1")
-                emit("info", f"TEST sound {kv.get('kind','obstacle')} az {kv.get('az',0)} urgency {kv.get('urg',0.6)}{' alarm' if kv.get('alarm')=='1' else ''}"); self._send(200, "text/plain", b"ok")
+                SPEAKER.test(kv.get("kind", "obstacle"), float(kv.get("az", 0)), float(kv.get("urg", 0.6)), kv.get("alarm") == "1", float(kv.get("el", 0)))
+                emit("info", f"TEST sound {kv.get('kind','obstacle')} az {kv.get('az',0)} el {kv.get('el',0)} urgency {kv.get('urg',0.6)}{' alarm' if kv.get('alarm')=='1' else ''}"); self._send(200, "text/plain", b"ok")
             elif path == "/wedge":
                 kv = dict(x.split("=") for x in q.split("&") if "=" in x)
                 if "show" in kv: WEDGE_STYLE["show"] = kv["show"] == "1"; emit("info", "region lines on camera images: " + ("ON" if WEDGE_STYLE["show"] else "OFF"))
