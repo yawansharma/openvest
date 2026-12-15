@@ -60,7 +60,7 @@ def rerun(d, recs, meta, hook=None):
         if not mount: raw = unlevelled_filter(raw, depth, geo, proj)[0]
         audio, speech, cues = arb.update(gate.filter(raw) + steer.decide(raw), r["ts"], 1)
         if hook: hook(r, lf, rect, depth, zones_of(depth, geo, proj), geo)
-        out.append(dict(r, raw=raw, audio=audio, speech=speech, cues=cues, levelled=bool(mount)))
+        out.append(dict(r, raw=raw, audio=audio, speech=speech, cues=cues, levelled=bool(mount), mount=(mount['height_m'], mount['pitch_deg']) if mount else None))
         if n % 20 == 0: print(f"  rerun {n}/{len(recs)}", file=sys.stderr)
     if store and len(store) == len(recs):
         np.savez(cpath + ".tmp.npz", depth=np.stack(store), ver=ver); os.replace(cpath + ".tmp.npz", cpath)      # atomic: a power cut never leaves a half-written cache
