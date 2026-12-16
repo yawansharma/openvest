@@ -7,6 +7,7 @@
   -> scripts/01_setup_cameras.sh
 - Packages for calibration -> scripts/00_install_deps.sh
 - Verification -> scripts/02_verify_cameras.sh
+- Local-only (not scripted): passwordless sudo via /etc/sudoers.d/claude-nopasswd (experimental disk only).
 - Camera 0 = i2c@88000 (CAM0 port... verify which is physically left), camera 1 = i2c@80000.
 - Specs from Waveshare added: docs/camera_specs.md (baseline 60 mm, f=2.6 mm).
 - Added calibration/make_checkerboard.py + checkerboard_9x6_25mm.pdf (A4 landscape, 10x7 squares, 25 mm, 9x6 inner corners).
@@ -167,3 +168,28 @@ Tested on-device (nav stopped briefly, restarted) on 24 frames from 4 recorded w
 
 ## Review page (/review)
 Web page listing false positives / false negatives / true positives of all recorded walks with overlay thumbnails, raw left/right frames, and human marks that override the automatic reference. `tools/build_review.py` builds it (captures/review/, not in git). The automatic reference for the non-annotated walks is a proxy.
+
+## Blur gate, reference v2 grouping, offline compute box
+- nav/quality.py BlurGate: no hazard cues on motion-blurred frames (sharpness < 15 and < 0.85x recent median). 0 missed obstacle frames on the 8 labelled walks; removes ~10 % of sound frames on the left/right walks.
+- Review reference: group fragments, motion-tolerant persistence, spatial TP rule; 6 reported "TP labelled FP" frames now TP.
+- Offline processing/evaluation moves to the 20-core machine (code + recordings synced to ~/openvest_offline; depth matches the Pi to 0.7 mm; 11 ms/frame). The Pi only deploys.
+- Smear hold-back (nav/quality.py `BlurGate.hold`, offline replay only, NOT wired into the live app): during a turn-smear, new cues wait up to 2 frames. Measured on 22 left/right walks (420 smeared frames): sound on smeared frames 131 -> 121 (hold 2), 112 (hold 3, one obstacle frame missed on 185536_walk), 93 (hold 6, that obstacle fully missed). Gain is small because most sound on smeared frames is cues already established before the turn.
+
+## Neural check for fusion mode (nav/neuralgate.py)
+- Rule: in fusion mode a stereo obstacle sounds only if at least 1,000 of its pixels lie inside the nearest 25% of the neural depth map. Floor/step cues are never checked. Any error inside the check lets the cue through. Switch off with NEURAL_GATE=0. Plain stereo mode is unchanged.
+- First version (30% of the object inside the nearest 25%) was wrong: a big object such as a whiteboard fills the picture, so the nearest 25% is only a slice of it. It silenced real obstacles (15/15 on one labelled walk). An absolute pixel count fixes that.
+- Measured offline (neural maps cached by tools/neural_cache.py, raw stereo cues): the 8 hand-labelled walks give the same result as plain stereo (3/550 false-alarm frames, same 8/81 missed, which come from the blur gate); the 30 hand-judged frames go from 16 right to 22. Those 30 frames were also used to choose the setting, so 22 is optimistic.
+- Tried and rejected: excluding the bottom (floor) rows from the nearest 25%, and requiring the neural map to agree with stereo distance per object. Both made the vest miss many more real obstacles on the labelled walks (24-37 of 81).
+- Still wrong after the check: 135830_walk-9 #367/#371/#437 (stereo and neural both say a roof edge / branches at the far left are 0.6 m away) and 124638_walk #47 (real obstacle, silenced).
+- Not verified: by ear; on a live walk; fusion mode with the check on the labelled walks (offline tests use raw stereo cues, live fusion uses cleaned depth). Fusion mode runs at about 4.5 fps.
+- Tools: tools/gate_eval.py (hand-judged frames), tools/ng_stats.py, tools/neural_cache.py, tools/review_server.py (review page only, while the Hailo is busy).
+- Correction to the blur note above: the directional blur rule IS wired live (one shared rule for live and review).
+
+## 2026-12-16
+- New: outdoor walk depth videos (RAFT-Stereo vs Fast-FoundationStereo, both raw, PC) at /comparison/video_comparison.html, linked from /comparison. Tools: tools/newmodels/walk_depth.py, walk_video.py, walk_stats.py, tools/publish_videos.py, tools/make_video_page.py. See docs/PIPELINE.md section 24.
+- nav/app.py: /comparison/*.mp4 now served with Range support (206 partial content); nav/review.py knows .mp4. Needed a nav restart.
+- Fast-FoundationStereo on the Hailo: port started and stopped after the chip-speed test (about 1 fps or less); see section 23.
+- Blur test (offline only, not in the live vest): hold the last sharp depth map for up to 3 blurred frames, shown with RAFT and Fast-FoundationStereo on 2 walks at /comparison/video_comparison.html. New: tools/blur_runs.py, tools/newmodels/blur_hold_video.py, walk_depth.py start-frame argument. See docs/PIPELINE.md section 25.
+- Exposure cap (blur fix, off by default): main-page button / `/expocap?level=0|1|2` limits the camera shutter to 16 or 8 ms (gain rises instead). Recordings now log exposure time, gain and cap per frame (`decisions.jsonl`); `tools/expo_stats.py` compares walks. nav/app.py, nav/dashboard.py; see section 26.
+- Docs catch-up (2026-12-16): PIPELINE.md sections 27-33 and a rewritten, comprehensive PROJECT_REPORT.md cover the work that had not been written down yet: sideways-shift fix and smoothing switches (`nav/depthfix.py`, `/stereofix`, `/smooth`), the `/raft` live button, full-size matching `STEREO_SCALE=1.0`, left/right time gap (`pair_gap_ms`, `tools/sync_check.py`), the /comparison page family (8MP, FastSAM, indoor, corridor, newer networks), the matcher/segmentation survey, the review pages, the newest walks with exposure cap, and the Hailo-10H note.
+- New walks (exposure cap 16 ms): three left_obstacles walks and two outside walks; RAFT-Stereo and Fast-FoundationStereo depth videos for them on /comparison/video_comparison.html (walk-outside uses the first 90 s only).

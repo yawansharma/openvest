@@ -1,0 +1,1 @@
+quantization_param([ew_add12, ew_mult8, ew_mult9, normalization3, ew_add10, ew_add11, conv15, conv17, conv3, conv5], precision_mode=a16_w16)

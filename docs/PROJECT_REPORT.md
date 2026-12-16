@@ -1,57 +1,140 @@
 # OpenVest navigation prototype — project report
 
-Research prototype of a wearable navigation aid for blind people on a Raspberry Pi 5 (2 GB) with two IMX219 cameras (60 mm baseline) and a Hailo-8 NPU.
-**It must not replace a cane or guide dog.** The real-time path fails loudly (spoken/visible warnings), never silently.
+Status: 2026-12-16. Pushed to branch `navigation-prototype` (work after `bbc5c43` is in the commit "Blur gate, shift fix, ... exposure cap").
+This report is the narrative and the results. The stage-by-stage technical reference is `docs/PIPELINE.md`, the dated change list is `CHANGELOG.md`, and bring-up on a new Pi is `docs/SETUP.md`.
 
-## 1. System
-| Stage | Where | Notes |
+## 0. Summary in plain words
+
+- **What it is.** A wearable vest that looks at the path ahead with two cameras and a small AI chip, and tells a blind wearer through earbuds (beeps, short speech) where an obstacle is. A research prototype. **It must not replace a cane or a guide dog.** The real-time path is built to fail loudly: if the cameras, the chip, power or temperature go wrong, the wearer hears a warning instead of silence. Silence may only mean "I can see and nothing is in your way".
+- **What works.** Camera bring-up and calibration, depth from stereo matching, obstacle and floor-hazard detection, spatial beeps (left earbud / both / right earbud, pitch for above/below, loudness for distance), watchdogs, a recorder, a review website, and an evaluation set of 37 recorded walks. On the 8 hand-labelled walks the live stereo gave 3 false-alarm frames out of 550 clear frames and missed 10 of 81 obstacle frames (counts, with caveats below).
+- **What does not work yet.** Far trees, bright glare and motion blur make stereo read far things as near (false alarms). No matcher we tried fixes that. Nothing has been judged by ear on the earbuds. The live vest runs at 5-6 fps at the moment (10-12 fps at half-size matching), which is slow for walking.
+- **The most important honesty point.** The user has said repeatedly that **walks are not fully labelled and the existing labels and ground truths are inaccurate**. Almost every "score" in this report compares a method with a reference built from the vest's own stereo, or with the user's coarse hand labels. Read every number here as a *count* or as *how a method differs from another*, never as accuracy. For the newest walks there is no ground truth at all. The step that would give real evidence is a tape-measure test (obstacles at 0.5 / 1 / 2 / 3 m).
+
+## 1. Hardware and platform
+
+| Part | Detail |
+|---|---|
+| Computer | Raspberry Pi 5, 2 GB RAM, 4 cores, Linux 6.18 (rpt), user `admin`, LAN address <pi-address> (dashboard :8080) |
+| Cameras | Waveshare IMX219-83 stereo module, two IMX219 sensors, 60 mm baseline, f = 2.6 mm (~537 px at 656x492), rolling shutter, free-running (no hardware sync) |
+| NPU | Hailo-8 (AI HAT+ 26 TOPS) on PCIe Gen3 x1, HailoRT 4.23.0; driver needed a patch for kernel 6.18 (`find_vma()` without mmap lock; `scripts/04_setup_hailo.sh`) |
+| Audio | Bluetooth earbuds (Bluetooth earbuds) through PipeWire; only HDMI audio otherwise; earbuds do not auto-reconnect after a reboot |
+| Power | The supply sags under load (kernel "Undervoltage detected", throttle flag 0x50000, the Pi rebooted twice on Dec 15). Needs a better supply before field trials (`docs/POWER.md`) |
+| Offline compute | PC `user@offline-pc`: 20 cores, 14 GB RAM, no GPU. All heavy analysis runs there (`~/openvest_offline`), the Pi only deploys. Hailo compiler (Dataflow Compiler 3.34) runs there via `uv`, no Docker |
+| Not present | IMU (so no gravity/jerk measurement), global shutter, hardware camera sync |
+
+## 2. Live pipeline (summary of `docs/PIPELINE.md` sections 1-21)
+
+| Stage | Code | Notes |
 |---|---|---|
-| Capture | `nav/app.py` `capture_loop` | two 656x492 streams (+ 1640x1232 for calibration), 180 deg flip, left=cam1, right=cam0 (matches the saved calibration) |
-| Depth | `nav/depth.py` | rectify, OpenCV SGBM (max_disp 80, min range ~0.41 m), pixels pinned at the search limit invalidated, temporal disparity filter |
-| Hazards | `nav/hazards.py` | corridor +-0.6 m, range 1.0 m; blob test + solid-mass test (`_solid`); un-levelled guard (`unlevelled_filter`); floor/step analysis (`nav/floor.py`) |
-| Decision | `nav/arbiter.py` | confirmation (>=2 hits inside 1 m, >=3 beyond), Steer ("move left/right"), Stop, Gate, speech policy |
-| Sound | `nav/sound.py`, `nav/audio_daemon.py`, `nav/speech.py` | three-position beeps (left earbud / both / right earbud), steer and stop sounds, short speech |
-| NPU | `nav/detector.py` (YOLOv8s), `nav/reldepth.py` (Depth Anything V2 small) | one scheduled VDevice shares the chip; detections are shown but do NOT drive hazards |
-| UI | `nav/dashboard.py` (:8080), `nav/recorder.py` (`/record`), `nav/calibpage.py` (`/calibrate`) | live views, recording/playback/delete, calibration capture |
-| Safety | `nav/app.py` | camera/NPU/power/thermal watchdogs, "Low power supply" and "camera dead" warnings |
+| Capture | `nav/app.py` `capture_loop` | Picamera2: lores 656x492 RGB stream (live), main 1640x1232 (calibration, 8 MP tests), 180 deg flip, left = cam 1, right = cam 0; the two cameras are read one after the other (`pair_gap_ms` ~66 ms measured on the live vest) |
+| Exposure | `nav/app.py` `capped_tuning()` | optional shutter cap (section 9) |
+| Calibration/rectify | `calibration/`, `nav/depth.py` | RMS 0.51 px, baseline 59.08 mm, square 23.75 mm; focal/principal point less certain at frame edges |
+| Stereo depth | `nav/depth.py` (never edit: its md5 is the cache version), `nav/depthfix.py` | OpenCV SGBM, max disparity 80, min range ~0.41 m, pixels pinned at the search limit invalidated, temporal disparity filter; matching at half size by default, full size now (see sections 7, 8). depth = 32.2 / disparity (m) |
+| Optional neural | `nav/reldepth.py` (Depth Anything V2 small on Hailo), `nav/neuralgate.py` | "Fusion" mode and a neural check; default OFF |
+| Geometry / levelling | `nav/hazards.py`, `nav/floor.py` | RANSAC floor plane, camera tilt/height saved in `nav/mount.json` |
+| Obstacles | `nav/hazards.py` | corridor ±0.6 m, range 1.0 m (earlier wedge ±20 deg / 2 m); solid-mass test (>= 5,000 px, scaled with distance; groups fragments); side objects beep in their own earbud within 1.0 m; next-nearest solid object tried when the nearest is a phantom |
+| Floor hazards | `nav/floor.py` | step-up / drop / stairs against the levelled floor, 2 of 3 frames; always sound "below" |
+| Blur gate | `nav/quality.py` BlurGate | Laplacian variance < 15 and < 0.85x recent median, plus a horizontal-motion rule: no hazard cues on blurred frames |
+| Decision | `nav/arbiter.py` | confirmation (>= 2 hits inside 1 m, >= 3 beyond), cues held 0.6 s, expire after 0.8 s without updates (fail-safe), steer ("move left/right"), stop, gate |
+| Sound | `nav/sound.py`, `nav/audio_daemon.py` | left-only / both / right-only earbuds (centre zone ±8 deg), pitch and glide for above / below, loudness and pitch rise from 1.2 m to 0.4 m; not heard on real earbuds yet |
+| Detector | `nav/detector.py` | YOLOv8s on the Hailo-8 (~12-15 ms); shown, does NOT drive hazards |
+| Watchdogs | `nav/app.py` | camera dead, NPU, power ("Low power supply"), thermal, low fps, lens covered, vision lost < 0.5 s |
+| Web | `nav/dashboard.py` (:8080), `/record`, `/calibrate`, `/review`, `/comparison` | dashboard buttons: depth mode, shift fix, smoothing, RAFT on Hailo, exposure cap, mute, levelling, etc. |
 
-Timing on the Pi (raw stereo mode): ~5.3-5.5 fps, depth ~100 ms, zones ~30 ms, policy ~14 ms, latency ~170-190 ms (target <150 ms, plus Bluetooth).
+## 3. Timeline of what was done
 
-## 2. Evaluation tooling (`tools/`)
-- `nav/recorder.py` / `/record`: record walks (scenario tag only: clear_indoor, obstacle_ahead, pass_beside, mixed), pause/stop, play back, delete.
-- `tools/autolabel.py`: infers reference labels from the saved frames (5-frame median depth, solid mass in the corridor) -> `annotations.json`.
-- `tools/annotate.py`: 3x3 review sheets with depth tint, decisions and yaw.
-- `tools/replay.py --rerun`: re-runs saved frames through the CURRENT code; frame-level score (false-alarm frames = sound with no reference obstacle within +-3 frames; missed = obstacle frame with no sound). Per-walk depth cache.
-- `tools/evalall.sh`: score every walk.
-- `tools/relcache.py`, `tools/jitter.py`, `tools/stillbench.py`: neural-depth cache and temporal-noise measurements.
-Labels come from the same depth sensor, so they are partly circular; treat scores as regression tests, not ground truth.
+**2026-12-11 — bring-up.** Cameras not detected at boot: fixed with `camera_auto_detect=0` + `dtoverlay=imx219` (scripts 01-03). Checkerboard calibration (final: 31 pairs, RMS 0.51 px, epipolar mean 0.30 px, baseline 59.08 mm, square 23.75 mm). Hailo-8 detected, kernel-6.18 driver patched, YOLOv6n 469 FPS after a clean reboot. Navigation pipeline written and run as systemd service `nav`: SGBM on 656x492 (3 fps at 820x616 was too slow), YOLOv8s on Hailo, speech. First lessons: forking after Hailo init hangs the chip (speech helper is a separate process), the Hailo must close in order. Bluetooth earbuds paired. Floor-hazard module (RANSAC floor, steps/drops/stairs) tested on synthetic scenes only. OpenVest guide pieces: sound engine, watchdogs, noise-aware thresholds, evaluation dashboard, spoken hazard alerts replaced by sonification (arbiter + audio daemon). False-positive reduction on a scene with no obstacles (beeps 30 per 30 s -> 0 per 40 s). Obstacle region changed from wedge to corridor ±0.6 m. ~6.5 fps, frame age ~175 ms (target < 150 ms not met).
 
-## 3. Results on the 8 recorded walks (one dim office, handheld, camera never levelled)
-False-alarm frames before -> after the two fixes (frame level), missed obstacle frames 0/86 both times:
-clear walk 47% -> 4%; obstacle-ahead walks 5/27/22/84% -> 0/0/0/10%; pass-beside 47/37/56% -> 5/1/2%.
-Root causes: (1) 22% of obstacle readings were the stereo search limit (failed matches) -> invalidate disparity near `max_disp`; (2) thin speckled edge strips passed the blob test -> require one solid connected mass (>=2500 px, scaled with distance).
-Caveat: thresholds were tuned on the same walks; the remaining clear-walk events are two real near objects (0.8 m, 0.9 m) and one blurred frame.
+**2026-12-12 — recorder, labels, first fixes.** Recorder/replay (`nav/recorder.py`, `tools/replay.py`), annotation sheets and auto-labelling (`tools/autolabel.py`). Analysis of 8 walks in a dim office (1 clear, 4 obstacle-ahead, 3 pass-beside; camera never levelled): found why the vest raised so many false alarms and fixed two causes (22 % of obstacle readings were the stereo search limit = failed matches -> invalidate disparity near the limit; thin speckled edge strips passed the blob test -> require one solid connected mass). False-alarm frames: clear walk 47 % -> 4 %; obstacle-ahead walks 5/27/22/84 % -> 0/0/0/10 %; pass-beside 47/37/56 % -> 5/1/2 %; missed obstacle frames 0 of 86 before and after. Labels came from the same depth sensor (circular), and the thresholds were tuned on these same walks.
 
-## 4. Experiments (what was tried, what was decided)
-| Experiment | Result | Decision |
-|---|---|---|
-| Hailo zoo: StereoNet | 196 ms/frame, 5 fps benchmark, near chair (0.5 m) read as far | rejected |
-| Hailo zoo: SCDepthV3 / FastDepth / Depth Anything V2 small | relative depth only, no metric scale (3-34 ms) | not used alone |
-| Hailo zoo: YOLOv11s/m, YOLOv8m | no accuracy gain, 2-3x slower; YOLO26 has no on-chip NMS | keep YOLOv8s |
-| Hailo zoo: Cityscapes segmentation (SegFormer-B0, DDRNet) | office labelled building/car/train; chairs not found | unusable indoors; no ADE20K/NYU model for Hailo-8 |
-| Hybrid depth: stereo + Depth Anything (`StereoDepth.fuse`) | maps look cleaner (holes filled, solid silhouettes); misses 0/86 (after curve fit + keeping big disagreeing masses); false alarms 14 -> ~24 on the walks; on a clean still clip fusion gives no steadiness gain (0.16 px with or without), the net alone is as steady as filtered stereo (0.20 px) but has no metric scale of its own | available as runtime option (default OFF) |
-| Stereo block size 7 / pre-blur | false alarms 14 -> 22 / 20 | rejected |
-| Left/right brightness equalisation (`STEREO_PHOTO=local`) | false alarms 14 -> 6 on the walks, BUT misses obstacles on 2 walks (15/19, 8/8); no benefit on the clean still clip | rejected for live use (env switch only) |
-Finding on jitter (clean still clip, chair ~1 m ahead, `tools/stillbench.py`): disparity noise is already small (raw 0.23 px, filtered 0.16 px, ~5 mm at 1 m); the nearest distance ahead varies by 1.1 cm std and nothing switches. Remaining visible jitter = holes switching on/off (~2% of pixels per frame) and occasional jumps; fix candidate = stationary-aware temporal filter. The two cameras auto-expose independently (6-20% brightness difference seen on one clip) - sync only if a clip shows it matters. NOTE: `cv2.phaseCorrelate` has a constant 0.5 px bias; subtract it before registering frames.
+**2026-12-13 — model survey, fusion, jitter, docs.** Hailo zoo tests (section 5): nothing beat the live stereo. Hybrid depth (stereo + Depth Anything V2) gives cleaner maps but no better alarm accuracy (false alarms 14 -> ~24, 0/86 missed) -> available as the "Fusion" switch, default OFF. Jitter study (clean still clip, chair 1 m ahead): raw disparity noise 0.23 px, filtered 0.16 px (~5 mm at 1 m), nearest distance varies 1.1 cm std; remaining visible flicker is holes switching on/off (~2 % of pixels). A motion-compensated filter was dropped as unnecessary. Camera 1 disappeared once (cable; reseat) and undervoltage events were seen. Dashboard buttons stopped working when two extra panels used up the browser's six connections per server; panels now fetch single pictures ~3 times a second. Docs and setup scripts pushed (`400519b`, `2d1a3df`); a fresh clone ran on this Pi (not on a blank Pi).
 
-## 5. Operating the system
-- Service: `nav.service` (systemd). Dashboard `http://<pi>:8080/`, recorder `/record`, calibration `/calibrate`.
-- Depth mode: dashboard button or `GET /depthmode?m=raw|fusion`; default `raw`; env `DEPTH_MODE`. Fusion falls back to raw automatically (error or weak fit) and reports `fusion_error`.
-- Camera config env: `CAM_FLIP` (default 1), `CAM_LEFT` (1), `CAM_RIGHT` (0). Do not change without recalibrating (verified: original orientation fits the calibration with 0 px row error).
-- Evaluate a code change: `tools/evalall.sh` (one process, niced). Acceptance: missed obstacle frames must stay 0.
-- Calibration results, recordings, `mount.json` and logs are NOT in git (`.gitignore`).
+**2026-12-14 — speed and sound.** Half-size matching (`STEREO_SCALE=0.5`) plus a cheaper lens-cover check: ~5 -> 12-14 fps, latency ~190 -> 70-130 ms, stereo 75 -> 11 ms; cost: false-alarm frames 14 -> 27 of the 8 walks (about 2 % of frames), no missed obstacles. A two-thread stereo/decision split was slower (11.5 fps) and was reverted. 3-D beeps (commit `f535fca`): plain beep within ±12 deg of camera level, higher/rising/bright above, lower/falling/dull below, left/right panned or earbud-only. Scenarios `left_obstacles`, `right_obstacles`, `center_obstacles` added to the record menu. Left/right sound redesigned (left-only / both / right-only, centre ±8 deg) after the data showed "centre" had been ±18.6 deg and sent 72 % of sounds to both ears. Learning from 12 left-obstacle walks (1,208 detections: 49 % left of -8 deg, 29 % centre, 22 % right; distances 0.49-0.92 m, median 0.69 m) and 10 right walks (33 / 14 / 52 %; only ~65 % of side sounds land on the labelled side, and five "right" walks read left, so a tag does not guarantee where the object is) -> pitch/loudness retuned. One recording had the camera rolled 90 deg and was excluded; walk_3 and walk-10 use only their first 50 s. Side objects now beep in their own earbud within 1.0 m; minimum object size doubled to 5,000 px; next-nearest solid object tried. Review page `/review` built (31 walks, 1,657 thumbnails).
 
-## 6. Known limits and next steps
-- No IMU; range 1 m gives <1 s warning at walking speed; latency above target; not validated by ear on the earbuds; one room, night only.
-- Power: kernel logs undervoltage events under load (supply sags) and the Bluetooth earbuds do not auto-reconnect after a reboot. Fix both before field trials.
-- Next: still-camera clip for jitter work (auto-exposure lock/sync, asymmetric temporal filter), vertical-plane (wall/pole) detection from stereo, instance masks + stereo distance for known objects, held-out walks in other rooms and light, motion-blur gating.
+**2026-12-15 — blur, labels, neural check, RAFT.** Reference labels rebuilt (grouping, motion-tolerant persistence, spatial TP rule); blur gate added (0 missed obstacle frames on the 8 labelled walks; sound frames on left/right walks 24.5 % -> 22.0 %). Review totals on 32 walks: 1,133 TP, 565 FP, 31 FN, 6,430 quiet. A "nearest 25 % of neural depth" check was first too strict (silenced real obstacles), then changed to an absolute 1,000-pixel count (`nav/neuralgate.py`): same result as plain stereo on the labelled walks (3/550 false alarms, 8/81 missed, the 8 misses come from the blur gate), 30 hand-judged frames 16 -> 22 right (optimistic, the setting was chosen on those frames). Fusion mode costs memory +9 MB and halves speed (9.3 -> 4.8 fps). Raw vs Fusion over 32 walks: TP 979 / 883, FP 450 / 250, FN 43 / 142. RAFT-Stereo (realtime) over all 32 walks (9,445 frames, ~40 min on the 20-core PC): not better than vest stereo (section 5). Matcher survey run: BANet-2D, HITNet, FastSAM segment rule (section 5). Found that the left and right frames are not captured at the same moment (up to one frame interval apart by design).
+
+**2026-12-16 — comparison pages, Hailo ports, blur and exposure.** RAFT-Stereo ported to the Hailo-8 (3.6 fps, errors on far trees). `/comparison` page family (section 6). Sideways-shift fix and smoothing switches (section 7). Full-size matching test (5.5 fps) and RAFT-on-Hailo live button (section 8). FastSAM page, LightStereo and Fast-FoundationStereo pictures, indoor and corridor pages. Fast-FoundationStereo Hailo port started and stopped (section 5). Walk depth videos (RAFT vs FFS), blur-hold demo, exposure cap (section 9), five new walks and their videos (section 10), Hailo-10H operator question (section 11).
+
+## 4. Evaluation tooling and how to read it
+
+- `nav/recorder.py` / `/record`: record walks with a scenario tag; per frame `decisions.jsonl` (timestamp, cues, shift, exposure, gain, cap, pair gap), `meta.json`. Pause/stop, playback, delete. Offline: `analysis_window.json` limits which frames count.
+- `tools/replay.py --rerun`: re-runs saved frames through the CURRENT code (per-walk depth cache); `tools/evalall.sh` scores every walk. Acceptance rule used all along: missed obstacle frames on the labelled walks must stay at 0 (it is now 8 of 81 because of the blur gate on one walk, 185536).
+- `tools/autolabel.py`, `tools/annotate.py`: automatic reference labels and 3x3 review sheets.
+- `tools/build_review.py`, `/review`: false positives / negatives / true positives / hidden (blurred) frames, thumbnails (red = pixels that made the sound, yellow = candidate dropped later, green = reference obstacle), verdict buttons that override the reference. Raw and Fusion sides.
+- `tools/expo_stats.py`: per walk exposure, gain, blur share. `tools/profile_pipeline.py`: per-stage timing. `tools/blur_runs.py`, `tools/gate_eval.py`, `tools/ng_stats.py`, `tools/neural_cache.py`, `tools/sync_check.py`, matcher tools `tools/matcher_*.py`, `tools/raft_*.py`, `tools/sam_*.py`.
+- Remote runs: `rsync -aq tools user@offline-pc:openvest_offline/`; venvs `wls_venv` (cv2), `raft/rvenv`, FFS venv.
+- **Limits of the labels.** Two kinds: 8 hand-labelled walks (`20261212_*`, whole-frame labels, no location, user says inaccurate) and 24 walks whose reference is built automatically from the vest's own stereo (patch >= 1,200 px, 5-frame median, above floor, within 1 m ahead and 1 m to the side, grouped within 25 px, must persist). The second kind can share the vest's mistakes. On 22 frames I judged by eye the reference agrees with me on 16. The newest 5 walks have no labels.
+
+## 5. Results by experiment
+
+All are counts; see section 0 on accuracy. "Labelled walks" = the 8 hand-labelled walks (550 clear frames, 81 obstacle frames).
+
+### 5.1 Stereo matchers and neural models
+| Method | False alarms (of 550) | Missed (of 81) | Tree frames silent (of 5) | Notes |
+|---|---|---|---|---|
+| Vest stereo (SGBM) | 3 (0.5 %) | 10 (12 %) | 0 | sparse, 25-50 % of near pixels empty; beeps on 1,881 of all 9,445 frames |
+| RAFT-Stereo realtime (float, PC) | 6 (1.1 %) | 12 (15 %) | 0 | beeps on 2,581 frames; always returns a depth; ~3 s per frame on one core |
+| BANet-2D SceneFlow | 254 (46 %) | 10 | 0 | needed left/right colour normalisation; beep distance median 15 cm off |
+| BANet-2D KITTI | 378 (69 %) | 10 | 3 | only method to get any tree frames |
+| HITNet (TinyHITNet) | 384 (70 %) | 12 | 0 | |
+| FastSAM segment rule (SGBM / RAFT) | 1 / 1 | 54 / 54 | tree frames wrongly beeping 3 / 2 (vs 5 / 5 without) | helps trees, loses most real obstacles |
+- Vest stereo vs RAFT is not a real difference (3 vs 6 false alarms). RAFT over all 32 walks: both beep on 1,527 frames, only stereo 354, only RAFT 1,054 (not checked whether those are real). Of the pixels stereo puts at 0.3-1.0 m, RAFT says >= 1.5 m for 36.5 %. On 30 judged frames both get 16 right but different ones (RAFT fixes 135830 #391, 134233 #13, 124638 #90; breaks 134746 #161, 130927 #203, 124638 #47). **Decision: keep the vest stereo; RAFT is not better on these recordings.**
+- Tree frames (135830 walk-9 #307, #312, #367, #371, #437): every method beeps on at least 2 of 5, four on all 5. Frame 371 really has a close awning on the left.
+- Newer networks, how they look (share of the picture nearer than 2 m): LightStereo-L (24 M parameters, official weights, 0.6-0.9 s on the PC; no licence file): tree frames 307 0 %, 312 1 %, 367 28 %, 371 14 %, 437 32 %. Fast-FoundationStereo (NVIDIA research weights, speed model 1.3-1.6 s, large 2.4 s on the PC): 307 1 / 0 %, 312 5 / 11 %, 367 45 / 38 %, 371 29 / 19 %, 437 18 / 12 % (speed / large); on 437 62-70 % of the picture is grey, treat as suspect. Indoors all three networks give a distance for nearly every pixel, the vest's raw stereo leaves holes and an empty left strip; they agree on chairs and desks; the whiteboard (walk 3 frame 46) is where they differ most (FFS 17 % nearer than 2 m, LightStereo 2 %, vest stereo little contrast); a dark blurry frame (walk 4 frame 38) gave 47 / 100 / 72 % for LightStereo / FFS speed / FFS large. Pip-Stereo: no code or weights published, nothing run.
+- Cheaper FFS settings on the PC (6 frames): full 1.44 s; 96 disparities / 8 steps 0.96 s (0.75 px change); **96 / 4 0.80 s (1.27 px), used for videos**; 96 / 2 0.71 s (1.72 px); half-size 0.33 s (2.9 px, wrong on trees).
+- Hailo model zoo (Dec 13): StereoNet 196 ms/frame (5 fps; a 0.5 m chair read as far) rejected; SCDepthV3, FastDepth, Depth Anything V2 small give relative depth only (3-34 ms); YOLOv11s/m, YOLOv8m no gain and 2-3x slower, YOLO26 has no on-chip NMS -> keep YOLOv8s; Cityscapes segmentation (SegFormer-B0, DDRNet) labelled an office as building/car/train; no ADE20K/NYU model for Hailo-8.
+- Stereo tuning: block size 7 / pre-blur raised false alarms 14 -> 22 / 20 (rejected). Left/right brightness equalisation (`STEREO_PHOTO=local`): false alarms 14 -> 6 but misses on 2 walks (15/19, 8/8): rejected.
+- Neural check (`nav/neuralgate.py`) and Fusion: see 3 (Dec 15) and `docs/PIPELINE.md`; still wrong after the check: 135830 #367/#371/#437 (stereo and the net both say 0.6 m at the far left edge) and 124638 #47 (real chair silenced by a desk partition).
+- Smear hold-back (offline only): on 22 left/right walks (420 smeared frames) sound on smeared frames 131 -> 121 (hold 2), 112 (hold 3, one obstacle missed), 93 (hold 6, obstacle fully missed). Small gain, not wired.
+
+### 5.2 RAFT-Stereo on the Hailo-8 (`tools/hailo_raft/`, `docs/PIPELINE.md` §22)
+Three compiled networks (left encoder, right encoder, one GRU step; DFC 3.34 via `uv`, no Docker) on the chip; correlation volume, lookup and convex upsampling on the Pi CPU in numpy. First version ~5 px median different from float RAFT (int8 hidden state re-rounded every iteration). After clipping the flow range, recalibrating with real frames and 16-bit on the GRU state-update layers: 0.5-1.1 px on ordinary frames (8 frames), but far-tree frames still 1-3 px median with a long tail (frame 371 90th percentile ~22 px). On the 22-frame comparison page good frames are 0.5-0.6 px, bad ones frame 170 ~20 px, 437 ~11 px. Speed on the Pi (nav stopped, 7 iterations): 2.8-2.9 fps frame by frame, 3.6-3.7 fps with three threads; fewer iterations is faster (5 -> 4.5, 4 -> 5.1, 3 -> 5.6 fps) but far frames get much worse (frame 307: 1 px at 7, 5 px at 5, 9 px at 4). With YOLOv8s sharing the chip at 10/s, RAFT ~2.85 fps and YOLO unaffected (37 ms). Failed: a step network without the mask head (too many memory cuts), 16-bit on the flow head.
+
+### 5.3 Fast-FoundationStereo on the Hailo-8 (`tools/hailo_ffs/`, §23) — stopped
+Rewrote the three transposed-attention blocks (766-layer feature network parses, float emulator matches to 1e-5, int8 never completed); folded stride-1 3D convolutions into 2D (match to 1e-6; strided/transposed never written). On the real chip one (3,3,3) layer at the cost-volume size (24 disparities x 112 x 168) takes 257 ms versus 18 ms for a (1,3,3) layer; the network has at least three, so the cost-volume part alone is slower than a whole RAFT-on-Hailo frame (0.28-0.36 s). Estimated ~1 fps or less vs 2.9-3.7 for RAFT on the Hailo. Stopped. CPU parts (correlation and lookup, a gather the chip cannot do): ~250 ms in C with 4 steps vs ~0.6 s numpy. Hailo-10H: not confirmed (section 11).
+
+## 6. The /comparison pages
+`/comparison/` (22 frames: raw stereo, shift fix, WLS smoothing, RAFT PC, RAFT Hailo, neighbouring frames, newer networks), `8mp.html` (8 MP captures; contain a picture of the user, keep local), `fastsam.html` (click a segment, distance from three sources, sliders for beep distance and corridor width; simplified rule), `indoor.html` (13 office frames), `corridor.html`, `video_comparison.html` (walk videos). Details in `docs/PIPELINE.md` §29. 8 MP matching and full-size matching did not fix the blur or tree cases.
+
+## 7. Far-things-read-near, the sideways shift, and smoothing
+Debugging the tree frames found that left and right pictures are shifted against each other sideways in ~60 % of sampled frames (median 7 px, up to 27 px; vertical offset std ~3.6 px). A shifted far object has negative disparity, which plain SGBM cannot represent, so it matches a wrong near object. The shift is not constant (0-27 px), so it is not calibration: the cameras free-run and are read one after the other (~66 ms pair gap on the live vest; the 6 ms from `tools/sync_check.py` used a different capture method). Two live switches (both OFF by default): **Shift fix** (search from -32 px, estimate and remove the shift when >= 30 % of matched pixels are negative, cap 40 px, 3-frame median; a wrong shift can only make things look nearer) and **Smoothing** (edge-aware WLS filter, a guess in filled areas; confidence threshold removed on request). Offline on tree frames: 367 61 % -> 7 % nearer than 2 m, 433 79 % -> 3 %, 437 62 % -> 36 %, but 307 0 -> 6 % and 312 1 -> 16 %, and frames 265 / 185 / 233 / 449 went nearer (cannot tell if correct). Cost: depth 22 / 24 / 33 / 38 ms (off / fix / smoothing / both); live 10.0 / 9.1 / 7.3 fps at half-size matching. Through the 3-frame cue rule, shift fix + smoothing produced no cue at all in four test windows, including two where raw stereo had one (not proven correct). **Open:** pair the left and right frames by sensor timestamp (not done); live walk with the switches (not done). See `docs/PIPELINE.md` §27.
+
+## 8. Resolution and the live frame rate
+Half-size matching (default, 10-12 fps) vs full 656x492 matching (`STEREO_SCALE=1.0` via a systemd drop-in, 4.6-5.7 fps; matching 65-75 ms vs 11 ms). Live fps at full-size matching: normal 5.5, shift fix 3.8, fix + smoothing 2.2, RAFT on Hailo 2.0-2.5 (370 ms on the chip). With the 3-frame rule a cue takes ~1.5 s to start at those speeds. The vest is currently at full-size matching; half-size is recommended (revert: delete `/etc/systemd/system/nav.service.d/stereo_scale.conf`, `sudo systemctl daemon-reload`, `sudo systemctl restart nav`); the user has not decided. Higher resolution cannot fix motion blur: blur is in time (5 px of smear at 656 wide is ~12 px at 1640), and 1640x1232 is already 2x2 binned.
+
+## 9. Motion blur and the exposure cap
+Cause (best explanation, not confirmed per frame before this work): in shade and indoors the camera's auto-exposure picks a long shutter (stock tuning allows 30 ms at gain 2 and 50 ms at gain 4), and a walking body moves a lot in that time. Options given to the user, best first: (1) cap the shutter and let gain rise, (2) go back to ~10 fps half-size matching, (3) "hold last sharp depth" when the blur gate fires, (4) an IMU (~5 EUR) to detect jerk. The user chose option 3 for a demo and option 1 for the vest.
+- **Blur-hold demo (offline, not live, §25):** hold the last sharp map for at most 3 blurred frames, then "no data". 150 consecutive frames of two walks (38 and 43 frames flagged). Share of the picture nearer than 1 m on blurred frames as is / with hold / on sharp frames: walk_3 RAFT 43 / 29 / 16 %, FFS 26 / 14 / 9 %; walk-10 RAFT 17 / 20 / 9 % (hold did not help), FFS 14 / 6 / 7 %. An old map is wrong after a turn; the cue arbiter already holds cues 0.6 s.
+- **Exposure cap (live, OFF by default, §26):** main-page button cycles off -> 16 ms -> 8 ms; auto-exposure stays on, only the shutter ceiling changes (gain rises, 1 to 10). Bench (indoors, dim): off 50 ms / gain 7 / brightness 99 of 255; 16 ms / 9.8 / 62; 8 ms / 9.8 / 39. Every recorded frame logs shutter, gain and cap. Not measured: outdoors, whether noise or darkness hurts stereo, walking with it.
+- **What the cap-ON walks show:** five walks all at 16 ms; blur-gate shares 21.5 / 19.1 / 29.4 / 3.6 / 19.3 %. No cap-OFF walk exists, so no conclusion about the cap's effect is possible yet. Planned test: same route, alternating off / on, 60-90 s each, at least 4 pairs (only ~10-point drops visible), 8 pairs better (~6 points); plus ~4 walks at 8 ms; mix shade, corridor, bright sun.
+
+## 10. Newest walks and depth videos
+Walk videos on `/comparison/video_comparison.html`: three panels (left camera | RAFT-Stereo | Fast-FoundationStereo), red = near, blue = far, 0.4-10 m log scale, both models raw per frame on the PC (no temporal filter), every 2nd frame, played at the real walking speed (a depth video plays at ~2.3 fps). Earlier set (Dec 14 walks, all outdoors): walk_ground (courtyard, tables, pillar, 247 frames), walk_3 (first 250 sampled frames), walk-7 (covered walkway), walk-8 (courtyard stone path), walk-9, walk-10 (trees), plus two blur-hold videos. New set, recorded with the cap at 16 ms: left_obstacles walk 1 (dark indoor corridor), walk 2 (glass doors), walk 3 (garden stone path, outdoors), `walk-outside` (first 90 s, 210 sampled frames) and `walk-2-outside` (207 frames). Stats in `docs/PIPELINE.md` §30. Videos show how the maps look and how steady they are, not which is right.
+
+## 11. Hailo-10H question
+Answer given (unverified): the FFS port did not fail on a missing operator name but on four things (3D-convolution misparse, attention parse failure, gather on the CPU, chip speed of (3,3,3) layers). The Hailo-10H (40 TOPS INT4 / 20 TOPS INT8, own DDR link, DFC 5.x) might ease the DDR spill; forum posts report attention and 16-bit problems; the gather would likely stay on the CPU. No official per-operator table was found; needs the 10H compiler docs.
+
+## 12. Operating the system
+- Service `nav.service` (systemd). Dashboard `http://<pi-address>:8080/`, `/record`, `/calibrate`, `/review`, `/comparison`. Status `curl -s localhost:8080/status`; recorder `curl -s localhost:8080/rec/status` (must say `"state": "idle"` before stopping nav). Stop/start: `sudo systemctl stop|start|restart nav`, `systemctl is-active nav`.
+- Switches (all default OFF, reset on restart): `/depthmode?m=raw|fusion`, `/stereofix?on=`, `/smooth?on=`, `/raft?on=`, `/expocap?level=0|1|2`; env `STEREO_SCALE`, `STEREO_FIX`, `STEREO_SMOOTH`, `EXPO_CAP`, `EXPO_CAPS_MS`, `NEURAL_GATE`, `DEPTH_MODE`, `CAM_FLIP`, `CAM_LEFT`, `CAM_RIGHT` (do not change the camera ones without recalibrating).
+- Benchmarks and captures need nav stopped (it owns the cameras and the Hailo): check nothing is recording, stop, run, restart.
+- Evaluate a code change: `tools/evalall.sh`; the Hailo chip is shared by the detector and RAFT, so do not run two Hailo jobs at once.
+- Rules kept throughout: never edit `nav/depth.py`; no Docker (`uv`/pixi only); calibration files, recordings, `mount.json`, logs, earbud address and model binaries are not in git.
+- Git: pushed to `navigation-prototype` up to `bbc5c43`; later work is local only. Push clone `/home/admin/push/openvest`.
+
+## 13. Known limits
+- Foliage, blur and glare make stereo read far things as near; a 60 mm baseline gives only ~3 px of disparity at 10 m, so far range is imprecise whatever the matcher. A false alarm on a far tree is annoying, a missed obstacle is the real danger.
+- No ground truth beyond coarse hand labels (inaccurate per the user) and proxies; no tape-measure test; sound never heard on earbuds; fusion and neural check not tested on a live walk.
+- 5-12 fps and 170-240 ms latency (target < 150 ms plus Bluetooth 150-250 ms); a range of 1 m gives under 1 s warning at walking speed.
+- Left and right frames are not captured together (~66 ms apart); no IMU; rolling shutter.
+- Power supply sags, Pi rebooted; earbuds do not reconnect after a reboot.
+- RAFT and FFS run on the PC only (RAFT on the Hailo 2-3.6 fps with errors on far trees; FFS Hailo port stopped).
+- Dim lighting, one place, a few days of walks; thresholds were tuned on the same walks they are scored on.
+
+## 14. Next steps (none approved yet)
+1. Decide full-size (5.5 fps) vs half-size (10-12 fps) matching.
+2. Tape-measure ground-truth capture at 0.5 / 1 / 2 / 3 m; label a few walks fully.
+3. Cap-off / cap-on paired walks to judge the exposure cap; measure outdoors and the effect on stereo.
+4. Pair left and right frames by `SensorTimestamp`; test shift fix on a live walk.
+5. Optionally wire "hold last sharp depth" into the live vest; IMU or global-shutter cameras; compiled (non-numpy) CPU parts for RAFT on Hailo; FastSAM on Hailo (needs confirmation); Hailo-10H check; push to GitHub.
+6. Fix power supply and earbud auto-reconnect before field trials; listen to the sound design on the earbuds.

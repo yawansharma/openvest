@@ -1,26 +1,30 @@
 #!/usr/bin/env python3
 """Navigation helper main service: stereo cameras -> depth + NPU detection -> hazards -> speech.
 Evaluation dashboard on :8080 (see nav/dashboard.py). Owns the cameras (stop camera-server first; systemd unit has Conflicts=)."""
-import os, sys, json, time, math, threading, signal, collections
+import os, re, sys, json, time, math, threading, signal, collections
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 import numpy as np, cv2
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from picamera2 import Picamera2
 from libcamera import Transform
 from nav.depth import StereoDepth
+from nav.depthfix import FixedStereoDepth
 from nav.hazards import Geometry, analyse_zones, analyse_cues, floor_cues, obstacle_regions, unlevelled_filter, thresholds, WEDGE, centre_band, object_distance, bearing
 from nav.arbiter import Arbiter, Steer, Gate
 from nav.floor import analyse_floor, fit_ground, load_mount, save_mount
 from nav.speech import Speaker
+from nav.quality import BlurGate
 from nav.dashboard import PAGE
 from nav.calibpage import Calib, PAGE as CAL_PAGE
-from nav import review
+from nav import review, neuralgate
+NEURAL_GATE = os.environ.get('NEURAL_GATE', '1') == '1'
 from nav.recorder import Recorder, PAGE as REC_PAGE, list_walks, walk_info, frame_path, delete_walk
 
 LEFT, RIGHT = int(os.environ.get("CAM_LEFT", 1)), int(os.environ.get("CAM_RIGHT", 0))   # camera indices (calibration/config.py); swapped when the rig was remounted upright
 SIZE = (656, 492)
 PORT = int(os.environ.get("PORT", 8080))
 FPS = int(os.environ.get("FPS", 20))
+EXPO_CAPS_MS = [float(x) for x in os.environ.get("EXPO_CAPS_MS", "16,8").split(",")]; EXPO_CAP_START = int(os.environ.get("EXPO_CAP", "0"))   # exposure cap (blur fix): longest shutter time the auto-exposure may use (level 1, level 2); the camera raises gain instead. EXPO_CAP=0 off / 1 / 2 at start
 USE_NPU = os.environ.get("USE_NPU", "1") == "1"
 QUIET = os.environ.get("QUIET", "0") == "1"          # log instead of speaking
 DEBUG = os.environ.get("ENABLE_DEBUG", "0") == "1"   # test hooks (fake covered lens); OFF in the service
@@ -35,7 +39,7 @@ def log(msg):
 
 class State:
     def __init__(self):
-        self.lock = threading.Lock()
+        self.lock = threading.Lock(); self.ng_cut = 0      # stereo objects removed by the neural check on the latest frame (fusion mode)
         self.status, self.jpegs = {}, {k: None for k in STREAMS}
         self.viewers = {k: 0 for k in STREAMS}; self.snap = {k: 0.0 for k in STREAMS}
         self.last_ok, self.fps, self.npu_ok = 0.0, 0.0, False
@@ -44,13 +48,14 @@ class State:
         self.events, self.ev_id, self.mute = collections.deque(maxlen=300), 0, False
         self.timing, self.latency_ms, self.t_npu = {}, 0.0, 0.0
         self.surface_warn, self.t_render = False, 0.0
-        self.raw_pair = None
+        self.raw_pair = None; self.pair_gap_ms = None
+        self.expo = None; self.expo_cap = 0; self.expo_avail = False; self.cams = {}      # expo = last (left exposure us, left gain, right exposure us, right gain)
         self.verbosity, self.cues, self.sys_lost, self.sys_deg = int(os.environ.get('SPEECH_LEVEL', 0)), [], False, False
 
 
 S = State()
 CAL = Calib()
-REC = Recorder(meta_fn=lambda: {"wedge": dict(WEDGE), "mount": S.mount, "size": list(SIZE), "thresholds": thresholds(), "depth_mode": getattr(getattr(S, "sd", None), "mode", "raw")})
+REC = Recorder(meta_fn=lambda: {"wedge": dict(WEDGE), "mount": S.mount, "size": list(SIZE), "thresholds": thresholds(), "depth_mode": getattr(getattr(S, "sd", None), "mode", "raw"), "raft": getattr(getattr(S, "sd", None), "raft_on", False), "stereo_fix": getattr(getattr(S, "sd", None), "fix_on", False), "smoothing": getattr(getattr(S, "sd", None), "smooth_on", False), "expo_caps_ms": EXPO_CAPS_MS, "expo_cap_available": S.expo_avail})
 SPEAKER = None   # created in main so pipeline + watchdog share one audio channel
 
 
@@ -70,14 +75,41 @@ def say(text, pri=3, key=None, ctx=""):
     if not muted: SPEAKER.say(text, pri, key)
 
 
+def capped_tuning():
+    """The stock imx219 tuning with two extra exposure profiles whose shutter stops at EXPO_CAPS_MS[0] ('short' slot, level 1) and EXPO_CAPS_MS[1] ('custom' slot, level 2); then gain rises 1 -> 10.
+    The stock 'normal' profile lets the shutter reach 30 ms at gain 2 and 50 ms at gain 4, which smears a walking-speed picture.  Switching AeExposureMode at run time changes the cap."""
+    try:
+        t = json.load(open("/usr/share/libcamera/ipa/rpi/pisp/imx219.json"))
+        for a in t["algorithms"]:
+            if "rpi.agc" in a:
+                for ch in a["rpi.agc"]["channels"]:
+                    for slot, ms in (("short", EXPO_CAPS_MS[0]), ("custom", EXPO_CAPS_MS[1])): ch["exposure_modes"][slot] = {"shutter": [100, int(ms * 1000), int(ms * 1000)], "gain": [1.0, 1.0, 10.0]}
+        return t
+    except Exception as e: log(f"exposure cap unavailable (tuning file): {e}"); return None
+
+
+EXPO_MODE = {0: 0, 1: 1, 2: 3}          # level -> libcamera AeExposureMode (0 normal, 1 short, 3 custom)
+
+
+def expo_cap_ms(level=None): lv = S.expo_cap if level is None else level; return EXPO_CAPS_MS[lv - 1] if lv else 0.0
+
+
+def set_expo_cap(level):
+    level = int(level)
+    for c in S.cams.values(): c.set_controls({"AeExposureMode": EXPO_MODE[level]})
+    S.expo_cap = level
+
+
 def open_cams():
-    cams = {}
+    cams = {}; tun = capped_tuning(); S.expo_avail = tun is not None
     for name, idx in (("left", LEFT), ("right", RIGHT)):
-        c = Picamera2(idx)
+        c = Picamera2(idx, tuning=tun) if tun else Picamera2(idx)
         c.configure(c.create_video_configuration(
             main={"size": (1640, 1232), "format": "YUV420"}, lores={"size": SIZE, "format": "RGB888"},
             controls={"FrameRate": FPS}, transform=Transform(hflip=FLIP, vflip=FLIP), buffer_count=4))
         c.start(); cams[name] = c
+    S.cams = cams
+    if tun and EXPO_CAP_START: set_expo_cap(EXPO_CAP_START)
     return cams
 
 
@@ -237,10 +269,17 @@ class Latest:
             return self.item, self.ver
 
 
+def grab(cam):
+    """one low-res frame AND its sensor timestamp (ns), from the same request (capture_array drops the metadata)"""
+    rq = cam.capture_request()
+    try: m = rq.get_metadata(); return rq.make_array("lores"), m.get("SensorTimestamp"), (m.get("ExposureTime"), m.get("AnalogueGain"))
+    finally: rq.release()
+
+
 def capture_loop(cams, box):
     while RUN:
         try:
-            l = cams["left"].capture_array("lores"); r = cams["right"].capture_array("lores"); S.raw_pair = (l, r); box.put((l, r, time.time()))
+            l, tl, el = grab(cams["left"]); r, tr, er = grab(cams["right"]); S.raw_pair = (l, r); S.expo = (el[0], el[1], er[0], er[1]); S.pair_gap_ms = (tr - tl) / 1e6 if (tl and tr) else None; box.put((l, r, time.time()))
             if CAL.want.is_set():                                   # calibration page asked for a full-resolution pair (static board)
                 CAL.want.clear()
                 try: CAL.res = tuple(cams[k].capture_array("main")[:1232, :1640].copy() for k in ("left", "right"))
@@ -308,12 +347,12 @@ def jf(v):
 
 def pipeline():
     global RUN
-    sd = StereoDepth(size=SIZE, rows=(0.12, 1.0))      # include the lower rows: that is where the floor is
+    sd = FixedStereoDepth(size=SIZE, rows=(0.12, 1.0), fix=os.environ.get("STEREO_FIX", "0") == "1", smooth=os.environ.get("STEREO_SMOOTH", "0") == "1")      # include the lower rows: that is where the floor is. Both upgrades default OFF (raw = validated path)
     geo, arb, steer, gate = Geometry(sd), Arbiter(emit), Steer(), Gate()
     S.geo, S.mount = geo, load_mount()
     if S.mount: geo.set(S.mount["height_m"], S.mount["pitch_deg"]); log(f"mount loaded: {S.mount}")
     else: log("camera not levelled: floor alerts OFF. Stand on a flat, clear floor and open /level")
-    det, npu_dev, rel = None, None, None
+    det, npu_dev, rel, raft = None, None, None, None
     if USE_NPU:
         try:
             from nav.detector import Detector
@@ -329,6 +368,13 @@ def pipeline():
                 rel = RelDepth(target=npu_dev); sd.relnet = rel; log("NPU relative-depth net ready (fusion option available)")
             except Exception as e:
                 log(f"relative-depth net unavailable, fusion option disabled: {e}")
+            try:                                            # RAFT-Stereo on the same chip: the "RAFT on Hailo" button (off until pressed)
+                sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools", "hailo_raft"))
+                from pi_raft import HailoRaft
+                raft = HailoRaft(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "models", "raft_v2"), iters=7, vd=npu_dev)
+                raft.disparity(np.zeros((448, 672, 3), np.uint8), np.zeros((448, 672, 3), np.uint8)); sd.raft = raft; log("RAFT-Stereo on the NPU ready (RAFT button available)")
+            except Exception as e:
+                log(f"RAFT on the NPU unavailable, button disabled: {e}"); raft = None
     sd.set_mode(os.environ.get("DEPTH_MODE", "raw")); S.depth_mode = sd.mode; S.sd = sd
     cams = open_cams()
     log(f"cameras up; depth min range {sd.min_depth:.2f} m")
@@ -341,6 +387,7 @@ def pipeline():
     n, t0, ver, thr, was_bad = 0, time.time(), 0, thresholds(), False
     last_cues_ev = 0
     lvl_hist, frame_i = [], 0
+    blur = BlurGate(); BLUR_ON = os.environ.get('BLUR_GATE', '1') == '1'
     try:
         while RUN:
             tw = time.perf_counter(); pair, ver = frames.get(ver)
@@ -377,15 +424,18 @@ def pipeline():
                 o["dist"] = object_distance(depth, o["box"]); o["bearing"] = bearing((x1 + x2) / 2, sd)
                 objects.append(o)
             t = time.perf_counter()
-            raw = []
-            if S.cam_bad < 2:                                      # a covered lens gives junk depth: sound the SYSTEM cue, not hazards
+            raw = []; blurred, sharp = blur.update(lf); blurred = blurred and BLUR_ON; S.blurred, S.sharp = blurred, sharp
+            if S.cam_bad < 2 and not blurred:                                      # a covered lens gives junk depth: sound the SYSTEM cue, not hazards
                 if was_bad: emit("info", "hazard sounds resumed"); was_bad = False
-                raw = analyse_cues(depth, geo, proj) + floor_cues(floor)
+                ng_dbg = [] if (NEURAL_GATE and sd.mode == "fusion" and sd.dbg) else None
+                raw = analyse_cues(depth, geo, proj, ng_dbg) + floor_cues(floor)
+                if ng_dbg is not None:                                           # fusion mode: stereo objects must also be near according to the neural net
+                    raw, ng_cut = neuralgate.gate(raw, ng_dbg, sd.dbg[1]); S.ng_cut = ng_cut
                 if not S.mount:                                                   # not levelled: geometry is unreliable
                     raw, plane, (big, r2) = unlevelled_filter(raw, depth, geo, proj)
                     if plane and not S.surface_warn: emit("info", f"view dominated by a floor/ceiling-like plane ({big*100:.0f}% of image, r2 {r2:.2f}) and not levelled: hazard sounds held back")
                     S.surface_warn = plane
-            elif not was_bad:
+            elif S.cam_bad >= 2 and not was_bad:
                 was_bad = True; emit("info", "hazard sounds SUPPRESSED: lens covered / no image")
             audio, speech, S.cues = arb.update(gate.filter(raw) + steer.decide(raw), time.time(), S.verbosity)
             if not QUIET and not S.mute: SPEAKER.set_cues(audio)      # spatial hazard sounds (guide ch.9)
@@ -393,7 +443,7 @@ def pipeline():
             if REC.state == "recording":                                  # cheap: queue put only; encoding/disk happen in the writer thread
                 REC.add(lf, rf, ts, {"raw": raw, "audio": audio, "speech": speech, "cues": S.cues, "zones": {k: jf(v) for k, v in zones.items()},
                                      "floor": ({k: jf(v) for k, v in floor.items()} if floor else None), "fps": round(S.fps, 1), "cam_bad": S.cam_bad,
-                                     "valid": round(S.valid_frac, 2), "wedge": dict(WEDGE), "levelled": bool(S.mount), "mute": S.mute or QUIET,
+                                     "valid": round(S.valid_frac, 2), "stereo_fix": sd.fix_on, "smoothing": sd.smooth_on, "raft": sd.raft_on, "raft_available": sd.raft is not None, "raft_error": sd.raft_error, "raft_ms": round(sd.raft_ms), "shift_px": round(sd.shift_px, 1), "neg_frac": round(sd.neg_frac, 2), "pair_gap_ms": (None if S.pair_gap_ms is None else round(S.pair_gap_ms, 1)), "exp_us": (S.expo[0], S.expo[2]) if S.expo else None, "gain": ([round(S.expo[1], 2), round(S.expo[3], 2)] if S.expo and S.expo[1] else None), "expo_cap_ms": expo_cap_ms(), "wedge": dict(WEDGE), "levelled": bool(S.mount), "mute": S.mute or QUIET,
                                      "headline": headline(S.cues, floor, S.vision)["text"]})
             T["policy"] = (time.perf_counter() - t) * 1000
             S.last_ok = time.time(); n += 1; S.latency_ms = (S.last_ok - ts) * 1000
@@ -411,11 +461,12 @@ def pipeline():
                     "floor": ({k: jf(v) for k, v in floor.items()} if floor else "not levelled"),
                     "objects": [{k: jf(v) for k, v in o.items() if k != "box"} for o in objects],
                     "headline": headline(S.cues, floor, vis), "cues": S.cues, "verbosity": S.verbosity,
-                    "depth_mode": sd.mode, "fusion_available": sd.relnet is not None, "fusion_error": sd.fusion_error,
+                    "depth_mode": sd.mode, "stereo_fix": sd.fix_on, "smoothing": sd.smooth_on, "raft": sd.raft_on, "raft_available": sd.raft is not None, "raft_error": sd.raft_error, "raft_ms": round(sd.raft_ms), "shift_px": round(sd.shift_px, 1), "neg_frac": round(sd.neg_frac, 2), "fix_error": sd.fix_error, "smooth_available": sd.has_wls, "pair_gap_ms": (None if S.pair_gap_ms is None else round(S.pair_gap_ms, 1)), "expo_cap": S.expo_cap, "expo_avail": S.expo_avail, "expo_cap_ms": expo_cap_ms(), "expo_caps_ms": EXPO_CAPS_MS, "exp_ms": (round(S.expo[0] / 1000, 1) if S.expo and S.expo[0] else None), "gain": (round(S.expo[1], 1) if S.expo and S.expo[1] else None), "neural_check_removed": S.ng_cut, "fusion_available": sd.relnet is not None, "fusion_error": sd.fusion_error,
                     "fusion": ({k: round(float(v), 2) if not isinstance(v, bool) else v for k, v in sd.fusion.items()} if sd.fusion else None)}
     finally:
         RUN = False; time.sleep(0.3)
         for c in cams.values(): c.stop()
+        if raft: raft.close()
         if rel: rel.close()
         if det: det.close()
         if npu_dev is not None:
@@ -479,6 +530,25 @@ class H(BaseHTTPRequestHandler):
         self.send_response(code); self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store"); self.end_headers(); self.wfile.write(body)
 
+    def _send_file_range(self, fp, ctype):
+        size = os.path.getsize(fp); a, b = 0, size - 1; code = 200; rg = self.headers.get("Range", "")
+        m = re.fullmatch(r"bytes=(\d*)-(\d*)", rg.strip()) if rg else None
+        if m and (m.group(1) or m.group(2)):
+            if m.group(1): a = int(m.group(1)); b = int(m.group(2)) if m.group(2) else size - 1
+            else: a = max(0, size - int(m.group(2)))
+            b = min(b, size - 1)
+            if a > b: self.send_response(416); self.send_header("Content-Range", f"bytes */{size}"); self.send_header("Content-Length", "0"); self.end_headers(); return
+            code = 206
+        self.send_response(code); self.send_header("Content-Type", ctype); self.send_header("Accept-Ranges", "bytes"); self.send_header("Content-Length", str(b - a + 1))
+        if code == 206: self.send_header("Content-Range", f"bytes {a}-{b}/{size}")
+        self.end_headers()
+        with open(fp, "rb") as f:
+            f.seek(a); left = b - a + 1
+            while left > 0:
+                chunk = f.read(min(1 << 20, left))
+                if not chunk: break
+                self.wfile.write(chunk); left -= len(chunk)
+
     def do_GET(self):
         try:
             path, _, q = self.path.partition("?")
@@ -521,6 +591,27 @@ class H(BaseHTTPRequestHandler):
                 if want == "fusion" and sdx.relnet is None:
                     emit("info", "depth mode: fusion UNAVAILABLE (relative-depth net not loaded), staying on raw stereo"); return self._send(409, "text/plain", b"relative-depth net not loaded")
                 sdx.want = want; emit("info", f"depth mode requested: {want}"); self._send(200, "text/plain", want.encode())
+            elif path == "/raft":
+                sdx = getattr(S, "sd", None); on = q.endswith("on=1")
+                if sdx is None: return self._send(503, "text/plain", b"not ready")
+                sdx.raft_error = None
+                if on and sdx.raft is None:
+                    emit("info", "RAFT on Hailo UNAVAILABLE (not loaded), staying on stereo matching"); return self._send(409, "text/plain", b"RAFT not loaded")
+                if on: sdx.fix_want = sdx.smooth_want = False; sdx.want = "raw"      # one depth source at a time
+                sdx.raft_want = on; emit("info", f"RAFT on Hailo requested: {'ON (about 3 frames per second)' if on else 'OFF'}"); self._send(200, "text/plain", b"ok")
+            elif path == "/expocap":
+                lv = 1 if q.endswith("level=1") else 2 if (q.endswith("level=2") or q.endswith("on=1")) else 0
+                if not S.expo_avail: emit("info", "exposure cap UNAVAILABLE (tuning file not loaded)"); return self._send(409, "text/plain", b"exposure cap unavailable")
+                set_expo_cap(lv); emit("info", f"exposure cap {'ON: shutter at most %.0f ms, the camera raises gain instead (sharper, darker/noisier)' % expo_cap_ms(lv) if lv else 'OFF: normal auto-exposure'}"); self._send(200, "text/plain", b"ok")
+            elif path in ("/stereofix", "/smooth"):
+                sdx = getattr(S, "sd", None); on = q.endswith("on=1")
+                if sdx is None: return self._send(503, "text/plain", b"not ready")
+                sdx.fix_error = None
+                if path == "/smooth" and on and not sdx.has_wls:
+                    sdx.fix_error = "smoothing needs opencv-contrib (ximgproc)"; emit("info", "smoothing UNAVAILABLE (needs opencv-contrib), staying off"); return self._send(409, "text/plain", b"smoothing unavailable")
+                if path == "/stereofix": sdx.fix_want = on
+                else: sdx.smooth_want = on
+                emit("info", f"{'sideways-shift fix' if path == '/stereofix' else 'smoothing'} requested: {'ON' if on else 'OFF'}"); self._send(200, "text/plain", b"ok")
             elif path == "/verbosity":
                 S.verbosity = 1 if q.endswith("v=1") else 0
                 emit("info", "speech level " + ("1: sparse hazard words + sounds" if S.verbosity else "0: sounds only (words for system messages)")); self._send(200, "text/plain", b"ok")
@@ -552,12 +643,29 @@ class H(BaseHTTPRequestHandler):
                 self._send(200, "text/html; charset=utf-8", REC_PAGE.encode())
             elif path == "/review":
                 self._send(200, "text/html; charset=utf-8", review.PAGE.encode())
+            elif path == "/comparison" or path.startswith("/comparison/"):
+                name = "index.html" if path in ("/comparison", "/comparison/") else path[len("/comparison/"):]; fp = review.comparison_file(name)
+                if not fp: return self._send(404, "text/plain", b"no such file")
+                ct = review.COMPARISON_TYPES.get(os.path.splitext(fp)[1], "application/octet-stream")
+                if fp.endswith(".mp4"): self._send_file_range(fp, ct)         # videos: stream from disk, answer Range requests (seeking)
+                else: self._send(200, ct, open(fp, "rb").read())
             elif path == "/review/index":
-                self._send(200, "application/json", review.index_json())
+                kv = dict(x.split("=", 1) for x in q.split("&") if "=" in x); self._send(200, "application/json", review.index_json(kv.get("mode", "raw")))
             elif path == "/review/img":
-                kv = dict(x.split("=", 1) for x in q.split("&") if "=" in x); fp = review.image_path(kv.get("w", ""), kv.get("f", ""))
+                kv = dict(x.split("=", 1) for x in q.split("&") if "=" in x); fp = review.image_path(kv.get("w", ""), kv.get("f", ""), kv.get("mode", "raw"))
                 if not fp: return self._send(404, "text/plain", b"no such image")
                 with open(fp, "rb") as f: self._send(200, "image/jpeg", f.read())
+            elif path == "/review/neural":
+                kv = dict(x.split("=", 1) for x in q.split("&") if "=" in x); jp = review.neural_jpeg(kv.get("w", ""), kv.get("i", ""), kv.get("plain") == "1")
+                if not jp: return self._send(404, "text/plain", b"no neural map")
+                self._send(200, "image/jpeg", jp)
+            elif path == "/review/depth":
+                kv = dict(x.split("=", 1) for x in q.split("&") if "=" in x); fp = review.depth_tile(kv.get("w", ""), kv.get("i", ""), kv.get("m", ""))
+                if not fp: return self._send(404, "text/plain", b"no depth map")
+                self._send(200, "image/jpeg", open(fp, "rb").read())
+            elif path == "/review/gt":
+                kv = dict(x.split("=", 1) for x in q.split("&") if "=" in x)
+                self._send(200 if review.set_gt(kv.get("w", ""), kv.get("i", ""), kv.get("v", "")) else 400, "text/plain", b"ok")
             elif path == "/review/mark":
                 kv = dict(x.split("=", 1) for x in q.split("&") if "=" in x)
                 self._send(200 if review.set_mark(kv.get("w", ""), kv.get("i", ""), kv.get("truth", "")) else 400, "text/plain", b"ok")

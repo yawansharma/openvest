@@ -22,7 +22,20 @@ def load(d):
     return meta, recs, marks
 
 
+NG_PCT = float(os.environ.get('NEURAL_PCT', 75))
+def ng_dump(i, lf, dbg, rel, d):
+    """debug picture: left image | neural map (nearest 25% outlined) | stereo cue masks over the neural map, with % of each mask inside the nearest 25%"""
+    big = cv2.resize(rel.astype(np.float32), (656, 492)); thr = np.percentile(big[int(0.12 * 492):], NG_PCT); near = (big >= thr).astype(np.uint8)
+    nm = cv2.applyColorMap(cv2.normalize(big, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8), cv2.COLORMAP_INFERNO)
+    cs, _ = cv2.findContours(near, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE); cv2.drawContours(nm, cs, -1, (255, 255, 255), 2)
+    ov = nm.copy(); txt = []
+    for name, mk in dbg:
+        f = float((mk & (near > 0)).sum()) / max(1, float(mk.sum())); ov[mk] = (0.4 * ov[mk] + 0.6 * np.array([0, 255, 0])).astype(np.uint8); txt.append(f"{name}:{f:.0%}")
+    L = cv2.resize(lf, (656, 492)); cv2.putText(ov, " ".join(txt) or "no stereo cue", (8, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
+    os.makedirs(os.environ.get('NG_OUT', '.'), exist_ok=True); cv2.imwrite(os.path.join(os.environ.get('NG_OUT', '.'), f"{os.path.basename(os.path.normpath(d))}_{i}.jpg"), np.hstack([L, nm, ov]))
+
 def rerun(d, recs, meta, hook=None):
+    from nav import neuralgate as NGATE
     from nav.depth import StereoDepth
     from nav.hazards import Geometry, analyse_zones, analyse_cues, floor_cues, unlevelled_filter, WEDGE
     from nav.arbiter import Arbiter, Steer, Gate
@@ -42,6 +55,11 @@ def rerun(d, recs, meta, hook=None):
     store = []; fus = []
     sd = StereoDepth(size=SIZE, rows=(0.12, 1.0)); geo = Geometry(sd); arb, steer, gate = Arbiter(lambda *a, **k: None), Steer(), Gate()
     mount, lvl, out = None, [], []
+    from nav.quality import BlurGate
+    NG = None
+    if os.environ.get('NEURAL_GATE', '0') == '1':
+        z = np.load(os.path.join(d, '..', '..', 'neural', os.path.basename(os.path.normpath(d)) + '.npz')); NG = {'ix': {int(i): n for n, i in enumerate(z['ids'])}, 'rel': z['rel']}
+    bg = BlurGate() if os.environ.get('BLUR_GATE', '1') == '1' else None
     for n, r in enumerate(recs):
         if cache is not None: depth = cache[n].astype(np.float32); rect = None
         else:
@@ -56,11 +74,17 @@ def rerun(d, recs, meta, hook=None):
             if len(lvl) == 6 and np.std([x["pitch_deg"] for x in lvl]) < 1.5 and np.std([x["height_m"] for x in lvl]) < 0.06:
                 mount = {k: float(np.median([x[k] for x in lvl])) for k in ("height_m", "pitch_deg", "roll_deg", "inlier_frac")}; geo.set(mount["height_m"], mount["pitch_deg"])
         floor = analyse_floor(depth, geo, proj=proj) if mount else None
-        raw = analyse_cues(depth, geo, proj) + floor_cues(floor)
+        blurred = bool(bg) and bg.update(cv2.imread(os.path.join(d, 'left', f"{r['i']:06d}.jpg")))[0]
+        if blurred: raw = []
+        else:
+            dbg = [] if NG else None; raw = analyse_cues(depth, geo, proj, dbg) + floor_cues(floor)
+            if NG and r['i'] in NG['ix']: raw = NGATE.gate(raw, dbg, NG['rel'][NG['ix'][r['i']]])[0]
+            if NG and os.environ.get('NG_DUMP') and r['i'] in NG['ix'] and str(r['i']) in os.environ['NG_DUMP'].split(','): ng_dump(r['i'], cv2.imread(os.path.join(d, 'left', f"{r['i']:06d}.jpg")), dbg, NG['rel'][NG['ix'][r['i']]], d)
         if not mount: raw = unlevelled_filter(raw, depth, geo, proj)[0]
+        if bg and not blurred: raw = bg.hold(raw)
         audio, speech, cues = arb.update(gate.filter(raw) + steer.decide(raw), r["ts"], 1)
         if hook: hook(r, lf, rect, depth, zones_of(depth, geo, proj), geo)
-        out.append(dict(r, raw=raw, audio=audio, speech=speech, cues=cues, levelled=bool(mount), mount=(mount['height_m'], mount['pitch_deg']) if mount else None))
+        out.append(dict(r, raw=raw, audio=audio, speech=speech, cues=cues, levelled=bool(mount), blurred=blurred, motion_blur=bool(bg and bg.motion), mount=(mount['height_m'], mount['pitch_deg']) if mount else None))
         if n % 20 == 0: print(f"  rerun {n}/{len(recs)}", file=sys.stderr)
     if store and len(store) == len(recs):
         np.savez(cpath + ".tmp.npz", depth=np.stack(store), ver=ver); os.replace(cpath + ".tmp.npz", cpath)      # atomic: a power cut never leaves a half-written cache

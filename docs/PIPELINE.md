@@ -26,6 +26,9 @@ Contents
 19. [Parameter reference](#19-parameter-reference)
 20. [Failure modes and known limits](#20-failure-modes-and-known-limits)
 21. [Design decisions log](#21-design-decisions-log)
+22. RAFT-Stereo on the Hailo-8 - 23. Fast-FoundationStereo on the Hailo-8 - 24. Walk depth videos - 25. Blur hold test - 26. Exposure cap
+27. Sideways-shift fix and smoothing - 28. Full-size matching and RAFT live button - 29. /comparison page family - 30. Newer walks with exposure cap
+31. Matcher and segmentation survey - 32. Review pages and reference labels - 33. Hailo-10H note
 
 ---
 
@@ -191,6 +194,9 @@ Anything outside the counted region is "not an obstacle" for sound purposes (it 
 * **Side objects (`SIDE_RANGE_M` = 1.0):** objects beside the lane (flank zones) now sound too, only within 1.0 m (+0.25 hysteresis), each in its own earbud; severity for them ramps over near → 1.3 m. Effect on the 22 left/right recordings: sound frames 35 → 25 % (left walks) and 38 → 24 % (right walks); the share of side-correct sounds rose from about 60 % to 75 % (left walks: left 465 / right 154; right walks: right 576 / left 195). No unlabelled ground truth exists for these walks, so this is a proxy; a visual check of sampled cue masks showed mostly real objects (chairs, desk edges, pillars) with a few doubtful frames left (blur, window edges).
 * Tools: `tools/cuestats.py` (per-cue appearance statistics), `tools/cluster_view.py` (shows which pixels make the cue), `tools/soundcount.py` (sound frames and side split on any walks), `tools/evalold.sh` (the 8 labelled walks).
 
+### 9.2c Blur gate (`nav/quality.py`)
+A motion-blurred frame gives stereo garbage (phantom 'obstacles' on smooth smears), so it must not produce hazard cues. Sharpness = variance of the Laplacian of the left lores image; a frame is *blurred* when it is both absolutely soft (< 15) and clearly softer than the median of the previous 8 frames (< 0.85×) — the second test keeps a steady blank wall from silencing the vest. Blurred frames contribute no cues (the arbiter's 0.6 s hold bridges 1–3 frame gaps). Measured over the 32 recordings (11 k frames): median sharpness 35, 10 % of frames < 14.6; hand-picked blur frames 8.6–11.7, real-object frames 16–45. Effect: sound frames 24.5 % → 22.0 % on the left/right walks (187 frames); the 8 hand-labelled walks are unchanged (0 missed obstacle frames). `BLUR_GATE=0` disables it; `BLUR_ABS` / `BLUR_REL` tune it. Weakness: a threshold on one global number — a genuinely blank, close wall right after a sharp scene could be gated; `tools/blurstats.py` gives the per-frame numbers.
+
 ### 9.3 Cue per sector (`analyse_cues`)
 For each of `left` (flank), `ahead` (lane), `right` (flank):
 1. need ≥ `MIN_POINTS = 90` candidate pixels;
@@ -290,7 +296,7 @@ Served by the main process on port 8080.
 * **`/` dashboard:** live panels (decision overlay with red = counted obstacle, blue-grey = looks solid but ignored; depth map; rectified left/right; raw stereo and neural panels when fusion is on), zone bars, status/timing, the event log (cues, speech, system messages), region sliders, buttons: Mute, Speech level, **Depth: raw stereo / FUSION**, Level camera. Panels refresh by polling single JPEG snapshots (`/snap/<name>`, ~3 fps) — **not** MJPEG streams, because browsers allow only six connections per host and six held streams froze the buttons.
 * **`/record`:** live camera + overlay, Start / Pause / Stop with a scenario tag (clear_indoor, obstacle_ahead, pass_beside, mixed), saved-walk list with Play (scrubbing, 0.5–4× speed, per-frame sounds/zones) and Delete (requires confirmation; refuses a walk being recorded).
 * **`/calibrate`:** see §4.
-* **`/review`:** every recorded walk re-run through the *current* code and sorted into **TP** (sound with a real obstacle within ±3 frames), **FP** (sound, no obstacle) and **FN** (obstacle, no sound); thumbnails show the left image with the pixels that made the sound in red and the reference obstacle outlined in green. Filters: class, scenario, walk, marked/unmarked; click a frame for the large overlay plus the raw left/right camera images, and mark it **Real obstacle here / No obstacle here** — marks are stored in `captures/review/marks.json` and immediately re-sort the frame (sound + real → TP, sound + none → FP, no sound + real → FN). Built by `python3 -I tools/build_review.py [walk ...]` (about 1 min per walk; rebuild after changing detection code); served from `nav/review.py` (`/review`, `/review/index`, `/review/img`, `/review/mark`). **Reference:** walks `20261212_*` use their hand-checked `annotations.json`; all other walks use an automatic non-causal reference (5-frame median depth, level-corrected geometry, solid mass ≥ 1200 px within 1.0 m and ±1.0 m sideways) which is a *proxy* — it shares the stereo sensor with the system and can be wrong in either direction, which is exactly what the marks are for. Thumbnails: every FP and FN (capped 160 per walk, evenly spread) and up to 40 TP per walk; the counts in the table are exact for all frames. Walks with an `analysis_window.json` are cut to that window.
+* **`/review`:** every recorded walk re-run through the *current* code and sorted into **TP** (sound with a real obstacle within ±3 frames), **FP** (sound, no obstacle) and **FN** (obstacle, no sound); thumbnails show the left image with the pixels that made the sound in red and the reference obstacle outlined in green. Filters: class, scenario, walk, marked/unmarked; click a frame for the large overlay plus the raw left/right camera images, and mark it **Real obstacle here / No obstacle here** — marks are stored in `captures/review/marks.json` and immediately re-sort the frame (sound + real → TP, sound + none → FP, no sound + real → FN). Built by `python3 -I tools/build_review.py [walk ...]` (about 1 min per walk; rebuild after changing detection code); served from `nav/review.py` (`/review`, `/review/index`, `/review/img`, `/review/mark`). **Reference (v2, with grouping):** pieces of one object closer than 25 px are grouped before the size test (stereo fragments real objects); a group needs ≥ 3000 px, fill ≥ 0.15 and a real-world size (≥ 0.18 × 0.15 m, border side exempt); persistence (≥ 4 of 7 frames) tolerates camera motion (5 small-px dilation); blurred frames are excluded. Tuned on 22 frames judged by eye with `tools/ref_probe.py` (16/22 agree; the remaining disagreements are far-corridor phantoms, trees, and two near objects) — small set, easy to over-fit, treat as a proxy. Offline runs: `~/openvest_offline` on the 20-core box (`run_review.sh`, 16 parallel processes). Older text: walks `20261212_*` use their hand-checked `annotations.json`; all other walks use an automatic non-causal reference (5-frame median depth, level-corrected geometry, solid mass ≥ 1200 px within 1.0 m and ±1.0 m sideways) which is a *proxy* — it shares the stereo sensor with the system and can be wrong in either direction, which is exactly what the marks are for. Thumbnails: every FP and FN (capped 160 per walk, evenly spread) and up to 40 TP per walk; the counts in the table are exact for all frames. Walks with an `analysis_window.json` are cut to that window.
 * **JSON/commands:** `/status`, `/depthmode?m=`, `/mute?on=`, `/verbosity?v=`, `/wedge?…`, `/test?kind=…` (play a test sound), `/level`, `/rec/*`, `/calib/*`.
 
 ## 17. Recording, labelling and evaluation
@@ -406,3 +412,183 @@ Fusion mode: depth ≈150 ms, ≈4.1 fps, latency ≈240 ms. At 5 fps and 0.4–
 8. **Evaluation on saved frames with inferred labels:** the wearer only tags the scenario; improvements are scored by replaying recordings through the current code, and a change is accepted only if it adds no missed obstacle frame.
 9. **Keep raw stereo as the default and fusion optional:** fusion looks better but gave no measurable safety benefit and costs ≈50 ms.
 10. **Public models on Hailo-8:** evaluated and not adopted, see §17.
+
+## 22. RAFT-Stereo on the Hailo-8 (experiment, not in the live service)
+
+Code: `tools/hailo_raft/`. Models: `models/raft_v2/*.hef`. Nothing in `nav/` uses it.
+
+**How it is split.** The Hailo compiler cannot take RAFT-Stereo-realtime in one piece, so it is three networks plus numpy: left encoder, right encoder, and one GRU update step (all on the chip; compiled with the Hailo Dataflow Compiler 3.34.0 from a `uv` environment, no Docker), and on the CPU: the correlation volume, its lookup, and the convex upsampling. Input is the rectified image rows the vest keeps (433 rows), padded to 448x672. The step runs 7 times per frame.
+
+**Why the first version was wrong and how it was fixed.** With plain 8-bit quantisation the hidden state of the GRU is rounded again at every iteration and the error compounds (about 5 px different from PC float RAFT). Fixes, each tested in the Hailo emulator (it reproduces the chip: 0.49 vs 0.56 px drift): clip the flow to the range the vest uses (-11..1.5 at 1/8 scale) before calibrating; recalibrate with real frames at iterations 0/2/4/6; 16-bit on the GRU state-update layers (`alls_gruA.txt`). Putting 16-bit on the flow head did not help.
+
+**Difference from PC float RAFT on the chip** (8 frames of one walk; median |chip - float| in disparity px): 0.5-1.1 px on ordinary frames. On the far-tree frames (#307, #371) it is still 1-3 px median with a long tail (90th percentile 4-22 px). That is "differs from RAFT on the PC", not accuracy: there is no real ground truth for these frames.
+
+**Speed on the Pi 5** (nav stopped; 7 iterations): one frame at a time 2.8-2.9 FPS; with the three stages in threads (encode / iterate / upsample) 3.6-3.7 FPS; fewer iterations is faster (5 -> 4.5, 4 -> 5.1, 3 -> 5.6 FPS) but the far frames get much worse (median difference at frame 307: 1 px at 7, 5 px at 5, 9 px at 4). Sharing the chip with YOLOv8s at 10/s: YOLOv8s keeps its rate (37 ms each), RAFT drops to about 2.85 FPS. More worker threads did not help: the CPU side (numpy) is the limit.
+
+**Not done / not working.** A step network without the mask head (to skip the 576-channel mask on 6 of 7 iterations) failed to compile ("33 L4 memory cuts max 28"). It is below the vest's 10-12 FPS and the far-tree frames are not right, so it is not a replacement for the stereo matcher in the live path. Next steps if wanted: move lookup/upsampling out of numpy (compiled code), try the Hailo Model Zoo StereoNet as a faster baseline.
+
+## 23. Fast-FoundationStereo on the Hailo-8 (port started, stopped after the chip-speed measurement)
+
+Tools: `tools/hailo_ffs/` (`export_feat.py`, `probe_ops.py`, `parse_probe.py`, `bench_cpu_parts.py`), `tools/newmodels/ffs_profile.py`. Licence: NVIDIA research/non-commercial. Checkpoint 20-30-48.
+
+**Where the time goes on the 20-core PC** (6 threads, 448x672, 8 refinement steps; ms): 3D cost-volume regularisation ("hourglass") 447 (192 disparities) / 219 (96), picture features (both images) 190, refinement steps (GRU) 200, volume attention 190 / 96, classifier 66 / 36. Total 1.37 s / 0.91 s. **Using 96 disparities instead of 192 changes the result by 0.11 px (median) and still covers the vest's 0.42 m near limit** (60 mm baseline, 537 px: 96 px = 0.34 m).
+
+**What the Hailo compiler (DFC 3.34, Hailo-8) does with the network's parts**
+- 3D convolutions: the parser says "OK" but reads the 5-D volume wrongly (folds depth into channels, kernel shape does not match). Run in the emulator against the original ONNX the output differs (max abs diff 2.5 on values of size 0.3). So they must be rewritten as 2-D convolutions by hand (depth folded into channels, weights built exactly from the 3-D weights; each 3-D layer becomes one dense 2-D layer with 500-700 channels, the 17-tap depth convolutions become banded 1x1 convolutions). Not yet done.
+- Picture feature network (EdgeNeXt-small + deconvs): fails to parse at the transposed ("cross-covariance") attention blocks (`xca/proj`, shape mismatch). Needs either a rewrite of those 3 blocks or cutting the network there.
+- Disparity attention (4 small transformer layers over 24 disparity steps) and the trilinear up-sampling: would stay on the CPU (small tensors).
+- The refinement step looks up 2 levels x 9 neighbours of a **28-channel** volume (RAFT: 36 numbers per pixel, here 522) and a gather cannot run on the chip, so it stays on the CPU.
+
+**What the Pi's CPU parts alone would cost** (numpy, nav stopped, real shapes, random numbers): correlation of left/right features only over the 24 shifts that matter 177 ms; one lookup of one level 66 ms (second level about half) so about 100 ms per refinement step, **about 0.8 s for 8 steps**. CPU parts alone are therefore about 1 s per frame, before any chip time. RAFT-Hailo is 0.36 s per frame in total.
+
+**Estimate: even if every compile works, Fast-FoundationStereo on the Hailo would run at about 1 FPS or less on this Pi, about three times slower than RAFT on the Hailo.** Fewer refinement steps (4) would bring it to maybe 1.5 FPS. The port also needs a hand-made 3-D to 2-D rewrite with int8 accuracy risk on the cost volume, which RAFT did not need.
+
+**Cheaper settings, measured on the PC** (`tools/newmodels/ffs_variants.py`, 6 frames incl. the far-tree frames; reference = 192 disparities, 8 steps, full size, 1.44 s; "diff" = how far from that reference, not accuracy):
+| setting | PC time | median diff | 90% diff |
+|---|---|---|---|
+| 96 disparities, 8 steps | 0.96 s | 0.75 px | 8.8 px |
+| 96 disparities, 4 steps | 0.80 s | 1.27 px | 9.7 px |
+| 96 disparities, 2 steps | 0.71 s | 1.72 px | 12.5 px |
+| half-size picture, 64 disparities, 8 steps | 0.33 s | 2.9 px | 25 px |
+The large 90% value is mostly frame #437, where the reference has disparities above 96 px. Looking at the pictures: 96 disparities + 4 steps is almost the same as the reference; **half-size pictures give clearly wrong depth on frames #367 and #371, so they are ruled out**.
+
+**CPU parts in C instead of numpy** (`tools/hailo_ffs/bench_c_parts.py`, gcc -O3 + OpenMP, 4 threads, measured while `nav` was running so slightly pessimistic): correlation 45 ms (numpy 177), one lookup level 26 ms / 23 ms (numpy 66 / ~33). With 4 steps the CPU parts are about 45 + 4 x 50 = 250 ms per frame (numpy about 0.6 s).
+
+**Updated estimate:** 96 disparities + 4 steps + C CPU parts = about 250 ms CPU per frame plus the chip time (unknown until the 3-D rewrite compiles). Best case about 2 FPS (more if stages overlap in threads as RAFT does), roughly level with RAFT on the Hailo, not clearly better. Not done: ONNX rewrite of the 3-D layers, the 3 attention blocks, compile, quantise, Pi runner.
+
+
+**Port attempt (what was built and measured).**
+- *Picture feature network:* the three attention blocks were rewritten (`tools/hailo_ffs/xca_rewrite.py`: channel-first layer norm from plain ops, fixed sizes, one 3-D matmul + softmax per head). Rewritten network equals the original in float (max difference 1e-5 to 3e-5, values 0.3 to 1.7), the whole network parses (766 layers), and the Hailo float emulator equals the ONNX output (max difference 1.5e-5 to 3.1e-5). Int8 quantisation of it was started and then stopped (calibration was very slow, never finished), so there is no int8 result.
+- *3-D layers as 2-D layers* (`tools/hailo_ffs/fold3d.py`): depth is folded into channels; (3,3,3), (1,3,3) and banded (17,1,1) stride-1 convolutions reproduce the 3-D layer exactly (difference about 1e-6). Strided and transposed 3-D layers were not written.
+- *Chip speed of the folded layers* (real HEFs run on the Hailo-8 with `hailortcli benchmark`, random weights, size = the 1/4-resolution cost volume, 24 disparities x 112 x 168): one (1,3,3) layer, 28 channels: **18 ms**; one (3,3,3) layer, 32 channels: **257 ms** (it spills to DDR). The network has at least three (3,3,3) layers at this size (volume filter, output block, classifier) plus the strided/transposed ones and the 4 refinement steps, so the cost-volume part alone would be well above RAFT-Hailo's whole frame (0.28-0.36 s).
+- **Conclusion: Fast-FoundationStereo on Hailo + Pi CPU would be about 1 FPS or less, not faster than RAFT on the Hailo (2.9-3.7 FPS offline). The port was stopped here.** Untested possibility: formulating the (3,3,3) layer better than three slices + adds could bring it nearer 60 ms, but that still leaves a ceiling around 2 FPS.
+- Cheaper way to use the same network: the PC run at 96 disparities + 4 steps (0.8 s on 6 threads of the 20-core machine) looks almost identical to the full setting on the tree frames, but is offline only.
+
+## 24. Walk depth videos (RAFT-Stereo vs Fast-FoundationStereo) on /comparison/video_comparison.html
+
+What it is: one video per outdoor walk, three panels side by side: rectified left camera | RAFT-Stereo | Fast-FoundationStereo, with a shared colour bar (turbo, red = near, blue = far, 0.4-10 m, log scale; grey = no distance).
+Walks used: walk_ground, walk_3 (first 250 sampled frames of a 155 s recording only), walk-7, walk-8, walk-9, walk-10 (all 2026-12-14, courtyard / garden / covered walkway / trees). The indoor walks were not used.
+
+How it is made (all on the 20-core PC, nothing on the Pi or Hailo):
+1. `tools/newmodels/walk_depth.py <raft|ffs> <walk_dir> <out.npz> <stride> <max_frames> <threads>`: rectifies each pair exactly like the vest, runs the model and stores the disparity (float16).
+   Every 2nd frame, at most 250 frames per walk. RAFT: the realtime split model, float, 7 iterations (about 0.6 s/frame alone). FFS: official 20-30-48 checkpoint, max disparity 96, 4 iterations (about 0.8 s/frame alone).
+   Both are raw per frame: NO temporal filter. (The old cached RAFT maps `depth_cache_raft.npz` go through the vest's TemporalFilter, so they were not used; mixing a smoothed map with a raw one would be unfair.)
+2. `tools/newmodels/walk_video.py`: draws the three panels (480x360 each), plays at the real walking speed (recorded frames / active seconds / 2), H.264.
+3. `tools/publish_videos.py`: copies finished videos into `captures/comparison/`, writes `video_info.json` and calls `tools/make_video_page.py`, which builds `video_comparison.html` and adds a link on `/comparison`. Safe to re-run.
+4. `tools/newmodels/walk_stats.py` prints plain counts (share of pixels with a distance, share nearer than 2 m, frame-to-frame change); not used on the page.
+
+Server: `nav/app.py` serves `.mp4` under `/comparison/` with HTTP Range support (needed so the browser can seek); `nav/review.py` knows the mp4 type. nav must be restarted once for this.
+
+Caveats (say these when showing it): no ground truth, so the videos show how the maps look and how steady they are, not which is more accurate. Both models run on the PC; on the Hailo only RAFT runs (about 3 fps), Fast-FoundationStereo does not (section 23). Timings in the logs are inflated because several jobs shared the 20 cores.
+
+## 25. Blur test: hold the last sharp depth map (demo only, NOT in the live vest)
+
+Idea (option 3 of the blur discussion): when the vest's blur check (`nav/quality.py` BlurGate) flags a frame, show the depth map of the last sharp frame for at most 3 frames (about 0.3 s at the recorded 9 fps), then show "no data". Not wired into `nav/`; this is an offline demonstration with both networks.
+Tools: `tools/blur_runs.py` (runs the current BlurGate over walks, lists blur episodes), `tools/newmodels/walk_depth.py ... [start_file_number]` (consecutive frames), `tools/newmodels/blur_hold_video.py` (video + stats; `--hold=N`, `--stats-only`), page section built by `tools/make_video_page.py` from `captures/comparison/blur_info.json`.
+Walks: `20261214_130927_walk_3` files 700-849 and `20261214_135952_walk-10` files 490-639 (150 consecutive frames each, every frame; RAFT 7 iterations float, FFS 96 disparities / 4 steps, both raw). Chosen because they have many short and some long blur episodes (38 and 43 of 150 frames flagged).
+Results (plain counts, no ground truth): share of the picture nearer than 1 m on blurred frames as is vs with hold vs sharp frames: walk_3 RAFT 43 / 29 / 16 %, FFS 26 / 14 / 9 %; walk-10 RAFT 17 / 20 / 9 % (hold did NOT help here), FFS 14 / 6 / 7 %. Distance difference from the average of the sharp frames either side of a short episode: raw 2.1-2.5x, held 1.4-1.5x (this measure favours the hold by construction).
+Limits: an old map is wrong when the camera turns or you walk on (a turn makes it visibly stale); episodes longer than 3 frames still have no data (6 frames of 150 on each walk); the vest's cue arbiter already holds cues 0.6 s, so the gain in the live vest would be limited to depth-based displays/checks. Needs a decision before any live change.
+
+## 26. Exposure cap (blur fix, live vest, OFF by default)
+
+**Why.** The stock camera tuning (`/usr/share/libcamera/ipa/rpi/pisp/imx219.json`, `rpi.agc`, mode `normal`) lets the shutter open for up to 30 ms at gain 2 and 50 ms at gain 4. A shutter that long smears the picture when the wearer walks, and a smeared picture is what the blur gate throws away. Indoors on the bench the camera was using 50 ms at gain 7 before any change.
+
+**What it does.** `nav/app.py` `capped_tuning()` loads that tuning file, and writes two extra auto-exposure profiles into the `short` and `custom` slots: the shutter may go no longer than 16 ms (level 1) or 8 ms (level 2); once the shutter hits the cap, the camera raises gain instead (1 up to 10). Both cameras use the same level. The level is switched at run time with `AeExposureMode` (0 normal, 1 = 16 ms, 3 = 8 ms); no camera restart.
+
+**Switch.** Button "Exposure cap" on the main page cycles off -> 16 ms -> 8 ms -> off and shows the shutter time and gain now. Endpoint `/expocap?level=0|1|2`. Start state with `EXPO_CAP=0|1|2` (default 0 = off); caps with `EXPO_CAPS_MS=16,8`. If the tuning file cannot be read the button says "unavailable" and the vest runs as before.
+
+**What it costs.** Same light, shorter shutter, so the picture is darker and noisier (gain is at its 9.8 limit in a dim room). Measured on the bench (indoors, dim; 12 frames each): off 50 ms / gain 7 / brightness 99; 16 ms / gain 9.8 / brightness 62; 8 ms / gain 9.8 / brightness 39 (out of 255). In bright sun the cap should change little, because auto-exposure already picks short shutters there. Not yet measured outdoors, not yet measured whether stereo matching suffers from the extra noise or the lower brightness.
+
+**Logging.** Every recorded frame in `decisions.jsonl` now has `exp_us` [left, right], `gain` [left, right] and `expo_cap_ms` (0 = off); `meta.json` has `expo_caps_ms` and `expo_cap_available`; `/status` has `expo_cap`, `expo_cap_ms`, `exp_ms`, `gain`. The two cameras update their exposure one frame apart, so left and right can differ for a frame when the switch is flipped.
+
+**Comparing walks.** `python3 tools/expo_stats.py walk_dir ...` prints per walk the cap state, median/90th-percentile shutter time, median gain, the share of frames the blur gate calls blurred and the median sharpness number. These are counts about how the pictures look, not accuracy (no ground truth for new walks).
+
+**Tested:** shutter/gain follow the switch on the live cameras (both through the test script and through `/expocap`); a 4 s test recording contains the new fields (deleted afterwards). Not tested: walking with it.
+
+
+## 27. Sideways-shift fix and smoothing (live switches, OFF by default)
+
+Code: `nav/depthfix.py` (`FixedStereoDepth`, a subclass of `StereoDepth`; `nav/depth.py` is untouched because its md5 is the depth-cache version). Offline versions: `tools/stereo_fix.py`, experiments `tools/exp_align.py`, `exp_negdisp.py`, `exp_fix.py`, `exp_shift.py`.
+
+**What was found (debugging the far-trees-read-as-near frames 307/312/367/371/437 of `20261214_135830_walk-9`).**
+- After rectification the left and right pictures are not aligned in time: up/down they differ by a few pixels (std ~3.6 px, up to 15 px, more than 1 px in 69 % of sampled frames), and sideways the whole picture is shifted in about 60 % of sampled frames (median 7 px, up to 27 px). A shifted far object has a NEGATIVE disparity. Plain SGBM searches from 0 upwards, so the true match is outside its range and it is forced onto a wrong, NEAR match: red on far trees.
+- The shift changes from frame to frame (0-27 px), so it is not a calibration error. The two cameras free-run and are read one after the other (`nav/app.py` `capture_loop`). `tools/sync_check.py` (nav stopped) measured about 6 ms between the frames of a pair with a different capture method; the live vest reports `pair_gap_ms` about 66 ms, steady. 66 ms of skew while walking or turning easily gives 10-20 px of shift. That is the main suspect; pairing frames by `SensorTimestamp` has NOT been done.
+- The vest's own raw stereo already gives the near values on those frames (share of valid pixels nearer than 2 m: frame 367 54 %, 437 67 %, 371 23 %). Smoothing only spreads them. RAFT shows these frames as almost entirely far (disparity < 1 px), but RAFT can be wrong too.
+
+**Shift fix.** Search from -32 px (full-size units), measure the shift on the matcher's own output, remove it. Trusted only when >= 30 % of matched pixels are negative (a real scene has none), else shift = 0; capped at 40 px; median of the last 3 frames. A wrong shift can only make things look NEARER (false alarm), never hide an obstacle. First estimator over-corrected the far building in frame 265 (18 % -> 85 % near); the live version is stricter (265 back to 17 %); the `/comparison` panels still use the first estimator.
+Offline result on the tree frames (share nearer than 2 m): 367 61 % -> 7 %, 433 79 % -> 3 %, 437 62 % -> 36 % (still high, blurriest frame); 307 0 -> 6 %, 312 1 -> 16 % (went the wrong way). Frames 265, 185, 233, 449 went nearer (18->85, 10->40, 20->45) - cannot tell whether correct or over-correction. Correcting only the vertical offset helped little (frame 200: 63 -> 53 %).
+
+**Smoothing.** Edge-aware weighted-least-squares filter (opencv-contrib `ximgproc`, lambda 8000, sigma 1.5) guided by the left picture; fills gaps and gives a smooth, RAFT-like map. Filled areas are guesses, not measurements. The confidence threshold was REMOVED on request (everything the filter produces is shown), so on far trees it spreads wrong values into bigger red patches.
+
+**Switches.** Main-page buttons "Shift fix" and "Smoothing" (endpoints `/stereofix?on=0|1`, `/smooth?on=0|1`; env `STEREO_FIX=1`, `STEREO_SMOOTH=1`); both default OFF. If the new matcher fails the vest falls back to the plain matcher and shows the error (`fix_error`). Smoothing needs opencv-contrib. Recordings store `stereo_fix`, `smoothing`, `shift_px`, `neg_frac`, `pair_gap_ms` for every frame and the matcher flags in `meta.json`.
+At `STEREO_SCALE=1.0` the first version did nothing (full-size matching skipped the hook the switches use); fixed in `nav/depthfix.py` (80-disparity grid when there is no reduced grid) and tested on saved frames.
+
+**Cost.** Benchmark on saved frames (vest stopped), depth ms per frame: off 22, shift fix 24, smoothing 33, both 38. Live fps at half-size matching: off 10.0, fix 9.1, both 7.3; at full-size matching: off ~5.5, fix ~3.8, both ~2.2.
+
+**Through the vest's 3-frame rule** (`tools/hailo_raft/add_prev_*.py`, four extra frames, each with its 4 earlier frames, no earlier history): RAFT-on-Hailo cues in 265 and 233 never reach 3 frames (rejected as it should); 185 gives the same steady cue as raw stereo (beeps from 182); 449 sees something close in 4 of 5 frames but it flips left/right (+9, +23, -23 deg) so the 20-degree direction buckets never build 3 hits (silent; not steady). Shift fix + smoothing produced no cue in any of the four windows, including 185 and 449 where raw stereo has one. Four short windows, no ground truth: steadiness, not correctness.
+
+**Not verified:** a live walk with the switches on; whether pairing frames by timestamp removes the shift.
+
+## 28. Full-size matching (`STEREO_SCALE=1.0`) and RAFT-on-Hailo live button
+
+**Resolution facts.** The sensors give 1640x1232 (used for calibration pictures and 8 MP tests). Live capture uses the 656x492 stream the sensor chip scales down for free. Until now the matcher halved that again (328x246, `STEREO_SCALE=0.5`, the default since the Dec 14 speed-up) and stretched the depth back up. Half-size matching: ~11 ms per frame; 656x492 matching 65-75 ms. The Dec 13/14 notes record 14 false-alarm frames at full-size against 27 at half-size over the 8 labelled walks, with no missed obstacles in either.
+**Current live setting:** a systemd drop-in `/etc/systemd/system/nav.service.d/stereo_scale.conf` sets `STEREO_SCALE=1.0` (user-requested test). Result: 4.6-5.7 fps instead of 10-12, latency up, a cue takes about twice as long to start. Reverting: delete the drop-in, `sudo systemctl daemon-reload`, `sudo systemctl restart nav`. Not yet decided by the user; half-size is recommended. Full-size matching alone does not fix the sideways shift (section 27).
+
+**RAFT on Hailo as a live option.** `nav/depthfix.py` `sd.raft` (a `HailoRaft` from `tools/hailo_raft/pi_raft.py`, loaded at startup onto the same VDevice as the detector). Button "RAFT on Hailo" next to "Smoothing", endpoint `/raft?on=0|1`, `/status` has `raft`, `raft_available`, `raft_error`, `raft_ms`. Pressing it turns shift fix and smoothing off (one depth source at a time). Falls back to plain stereo on an error, or automatically when frames take > 1.5 s three times in a row. Measured live (full-size matching): about 2.0-2.5 fps, 370 ms on the chip per frame; the detector kept delivering objects (two chairs, no errors; rate not measured); about 800 MB RAM free. Off by default.
+Live fps table (full-size matching): normal 5.5, shift fix 3.8, fix + smoothing 2.2, RAFT on Hailo 2.0-2.5.
+
+## 29. The /comparison page family
+
+Served by `nav/app.py` / `nav/review.py` from `captures/comparison/` (plain file names only; not in git). Built by scripts in `tools/hailo_raft/` and `tools/`:
+- `/comparison/` - 22 frames (18 of `20261214_135830_walk-9` plus 4 extra frames 265/185/233/449; tree frames 307, 312, 367, 371, 437 tagged "should be silent"). Panels per frame: rectified left, depth from RAFT float on the PC, RAFT on the Hailo, difference, vest raw stereo, raw stereo with sideways shift fixed, shift fixed + smoothing (WLS), previous-frame neighbours (3 frames, `*_pfix`, `*_hailo`), and a section "Newer stereo networks" (LightStereo-L, Fast-FoundationStereo speed and large). Median Hailo-vs-PC difference per frame is printed (good frames 0.5-0.6 px; bad: frame 170 ~20 px, 437 ~11 px, 220 4.7 px, 371 4.4 px). Generators: `make_comparison.py`, `add_raw_stereo.py`, `add_fixed.py`, `add_fixed_wls.py`, `add_wls.py`, `add_prev_fixed.py`, `add_prev_hailo.py`, `tools/add_newmodels.py`.
+- `/comparison/8mp.html` - 8 MP (full sensor) captures taken with `tools/capture_8mp.py` (nav stopped, cameras opened at 3280x2464; the pictures contain the user - keep local), run through raw stereo and RAFT (`run_8mp.py`, `run_8mp_full.py`). Higher resolution did not fix the blur or the tree cases.
+- `/comparison/fastsam.html` - FastSAM segments; click a segment to see its distance from vest stereo, RAFT on PC and RAFT on Hailo; sliders for "how close counts as a beep" and corridor width (simplified rule: distance + sideways position only). `tools/make_fastsam_page.py`, `tools/sam_labels.py`, `tools/seg_cues.py`. FastSAM ran offline on the PC only.
+- `/comparison/indoor.html` - 13 frames from the Dec 12-13 office walks (open office, chair ahead, whiteboard in path, dark corridor, still chair): left, vest raw stereo, LightStereo, FFS speed, FFS large (no RAFT: its frame numbering differs). `tools/newmodels/indoor_prep.py`, `indoor_raft.py`.
+- corridor page - corridor frames, same panels (requested later).
+- `/comparison/video_comparison.html` - walk depth videos (section 24), blur-hold demo (section 25), exposure-cap walks (section 30).
+Colours everywhere: turbo, red = near, blue = far, 0.4-10 m log scale, grey = no distance (vest ignores disparity < 1 px and > 77 px).
+Caveat on all pages: no ground truth; the pages show how maps look and how far one differs from another.
+
+## 30. Newer walks recorded with the exposure cap, and their depth videos
+
+Recorded by the user with the cap on at 16 ms (`expo_stats.py`), nav at full-size matching (4.7-5.1 fps). There is NO walk with the cap off, so the cap's effect on blur cannot be judged from them.
+| Walk | Scenario / place | Frames | Gain (median) | Blur-gate share | Sharpness (median) |
+|---|---|---|---|---|---|
+| `20261216_161205_walk-1-left` | left_obstacles, dark indoor corridor | 382 | 9.8 | 21.5 % | 31.1 |
+| `20261216_161457_walk-2-left` | left_obstacles, glass doors | 356 | 9.5 | 19.1 % | 38.0 |
+| `20261216_161723_walk-3-left` | left_obstacles, garden stone path (outdoors) | 282 | 9.5 | 29.4 % | 17.8 |
+| `20261216_163705_walk-outside` (first 90 s used) | outside | 584 (125 s, 4.67 fps) | 5.8 | 3.6 % (whole walk) | 38.2 |
+| `20261216_164154_walk-2-outside` | outside | 414 (81 s, 5.09 fps) | 3.8 | 19.3 % | 28.2 |
+Shutter was 16 ms for every frame in all five. Videos: `tools/newmodels/walk_depth.py` (RAFT float and FFS 96-disparity / 4-step, raw, every 2nd frame, 5 threads) then `walk_video.py`, published with `tools/publish_videos.py` (see section 24). Frames viewed: dark corridor (RAFT has patchy holes on the left; FFS smoother), glass doors ~1 m (smooth slope in both), stone path with pots and a low wall (both plausible). Playback ~2.3 fps (depth every 2nd frame). The user's three "indoor" walks include one outdoor walk; titles use "Left obstacles".
+Recommended A/B recording plan for judging the cap (given to the user, not yet done): same route, alternate cap off / on (swap order), 60-90 s each; at least 4 pairs (only ~10-point drops in blurred share detectable), 8 pairs better (~6 points; between-repeat SD ~4-5 pp); main test off vs 16 ms plus ~4 walks at 8 ms (2 bright, 2 shaded); mix shade / corridor / bright sun.
+
+## 31. Matcher and segmentation survey (offline, 20-core PC; counts, NOT accuracy)
+
+All numbers below come from the same beep rules run on each depth source (`tools/matcher_lib.py`, `matcher_pool.py`, `matcher_merge.py`, `matcher_report.py`, `tools/raft_*.py`, `tools/sam_merge.py`). The 8 "labelled" walks' labels are coarse and their distances come from the vest's own stereo, so this favours stereo. The user stated repeatedly that walks are NOT fully labelled: treat these as how each method behaves, not as accuracy.
+| Method | False alarms on clear frames (of 550) | Missed obstacle frames (of 81) | Tree frames silent (of 5) |
+|---|---|---|---|
+| Vest stereo (SGBM) | 3 (0.5 %) | 10 (12 %) | 0 |
+| RAFT-Stereo realtime (float) | 6 (1.1 %) | 12 (15 %) | 0 |
+| BANet-2D, SceneFlow weights | 254 (46 %) | 10 | 0 |
+| BANet-2D, KITTI weights | 378 (69 %) | 10 | 3 |
+| HITNet (TinyHITNet port) | 384 (70 %) | 12 | 0 |
+BANet needed the two cameras' colours normalised first (otherwise SceneFlow weights fail completely) and its beep distances were less exact (median 15 cm off vs 2 cm). Dense smooth networks may simply not suit rules tuned for sparse SGBM; not retested with tuned rules.
+- **RAFT over all 32 walks (9,445 frames):** stereo beeps on 1,881 frames, RAFT on 2,581; both on 1,527, only stereo 354, only RAFT 1,054. RAFT always returns a depth, stereo leaves 25-50 % of near pixels empty. Depth difference at 0.3-2 m: median 11-45 %; of the pixels stereo puts at 0.3-1.0 m, RAFT says >= 1.5 m for 36.5 %. 30 hand-judged frames: both 16/30, different frames wrong. Decision: not better than vest stereo on these recordings; RAFT cannot run in the vest at full speed.
+- **FastSAM "one distance per segment" rule:** SGBM and RAFT miss 54 of 81 obstacle frames (vs ~10-12 without), false alarms 1/550; tree frames wrongly beeping: SGBM 3, RAFT 2, BANet-KITTI 0, BANet-SceneFlow and HITNet 2 (without segments 5, 5, 2, 5). Helps trees, loses most real obstacles; needs tuning; not on the Hailo.
+- **LightStereo-L (24 M parameters, official weights, PC 0.6-0.9 s per frame):** share nearer than 2 m on tree frames 307 0 %, 312 1 %, 367 28 %, 371 14 %, 437 32 % (reads the trees as near on 437). No licence file (all rights reserved).
+- **Fast-FoundationStereo (NVIDIA research weights; PC 1.3-1.6 s speed model, 2.4 s large):** much smoother maps; nearer than 2 m: 307 1 %/0 %, 312 5 %/11 %, 367 45 %/38 %, 371 29 %/19 %, 437 18 %/12 % (speed/large). On 437 62-70 % of the picture is grey and median disparity ~94 px: suspect. ~6 % of pixels above 80 px shown grey.
+- **Pip-Stereo:** no public code or weights found; nothing run.
+- **Cheaper FFS settings (PC, 6 frames, change vs full model):** full (192 disp, 8 steps) 1.44 s; 96/8 0.96 s, 0.75 px; **96/4 0.80 s, 1.27 px (used)**; 96/2 0.71 s, 1.72 px; half-size 0.33 s, 2.9 px (visibly wrong on trees).
+- **Hailo model zoo (Dec 13):** StereoNet 196 ms (5 fps; near chair read far) rejected; SCDepthV3/FastDepth/Depth Anything V2 small are relative-depth only; YOLOv11s/m and YOLOv8m no gain and slower, keep YOLOv8s; Cityscapes segmentation useless indoors. Other Hailo + CPU candidates listed but untested: StereoNet (forum report ~800 ms), LightStereo (2D conv only).
+- **Depth Anything V2** relative-depth maps were generated for walk frames on request (neural depth for the fusion check).
+- **Conclusion given to the user:** stereo is still the right near-range tool (3/550 false alarms); foliage, blur and glare break every matcher; a 60 mm baseline gives only ~3 px of disparity at 10 m. Next evidence needed: tape-measure ground truth at 0.5/1/2/3 m.
+
+## 32. Review pages (/review) and the reference labels
+
+`tools/build_review.py` builds `captures/review/` (not in git); `nav/review.py` serves it (`tools/review_server.py` serves only the review page while nav is stopped). Pages: Raw stereo and Fusion (`#fusion`) sides, each with FP, FN, TP, Hidden (blurred) tabs, per-walk table, thumbnails (red = pixels that made the sound, yellow = candidate dropped later, green = reference obstacle outline, drawn for all 32 walks including the 8 hand-labelled), frame popup with left/right/neural depth and three verdict buttons (Ground truth correct / wrong / Clear verdict; marks are shared between Raw and Fusion).
+Reference v2: stereo splits real objects into fragments, so pieces within 25 px are grouped before the size test; persistence tolerates camera motion; blurred frames are excluded; "TP" requires spatial overlap, not only timing. 32 walks: 1,133 TP, 565 FP, 31 FN, 6,430 quiet frames (older: 979/919/13). Raw vs Fusion (neural check) over 32 walks: TP 979 / 883, FP 450 / 250, FN 43 / 142, Hidden 944. Most frames the neural check silenced were bright windows or far walls that the automatic reference had wrongly counted real (sample of 12 of 41).
+The reference is a PROXY built from the vest's own stereo; only the 8 hand-labelled walks (`20261212_*`) have real labels, and the user states even these are inaccurate. On 22 hand-judged frames the reference agrees with me on 16 (small set, possibly tuned to it).
+
+## 33. Hailo-10H note (answer, unverified)
+
+The Fast-FoundationStereo port on the Hailo-8 failed for four reasons, none of them a missing operator name: 3D convolutions (compiler says OK but reads the 5-D volume wrongly: emulator max difference 2.5 on values ~0.3; rewritten as 2-D layers with depth folded into channels, stride-1 layers match to 1e-6, strided/transposed never written); the transposed (cross-covariance) attention blocks of the feature network (failed to parse; rewritten, 766-layer network parses, float emulator matches to 1e-5, int8 calibration never finished); the correlation lookup is a gather and stays on the Pi CPU (~250 ms in C with 4 steps, ~0.6 s numpy); speed (one (3,3,3) layer 257 ms vs (1,3,3) 18 ms because it spills to DDR; >= 3 such layers, so ~1 fps). Hailo-10H: no official per-operator table found; 40 TOPS INT4 / 20 TOPS INT8, own DDR link (may ease the spill, my reading); forum reports of attention problems with DFC 5.x; gather probably still CPU. Needs the 10H compiler and user guide to settle.

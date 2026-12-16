@@ -1,0 +1,1 @@
+quantization_param({conv*}, precision_mode=a16_w16)

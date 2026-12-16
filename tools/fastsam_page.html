@@ -1,0 +1,46 @@
+<!DOCTYPE html><html><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>FastSAM segments and distances</title>
+<style>body{background:#0d1117;color:#e6edf3;font:15px/1.45 system-ui,sans-serif;margin:0 0 40px}a{color:#58a6ff}header{padding:10px 14px;border-bottom:1px solid #30363d}
+.note{margin:10px 14px;color:#9da7b3;max-width:980px;font-size:14px}.bar{display:flex;flex-wrap:wrap;gap:14px;align-items:center;margin:10px 14px}
+button,select{background:#21262d;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:5px 10px;font:inherit}button.on{background:#1f6feb;border-color:#1f6feb}
+#wrap{display:flex;flex-wrap:wrap;gap:14px;margin:0 14px}canvas{max-width:100%;border:1px solid #30363d;cursor:crosshair}#side{min-width:300px;max-width:420px}
+table{border-collapse:collapse;margin:8px 14px;font-size:13px}td,th{border:1px solid #30363d;padding:3px 8px;text-align:right}th{background:#161b22}tr.beep td{background:#3b1d1d}tr.sel td{outline:2px solid #58a6ff}tr{cursor:pointer}
+.k{color:#9da7b3}#info div{margin:3px 0}</style></head><body>
+<header><b>FastSAM segments and distances</b> &nbsp; <a href="/comparison/">back to the comparison page</a></header>
+<div class=note>FastSAM cuts the picture into "things". Each segment gets <b>one distance</b>: the median distance of its own pixels from the depth source you choose. A segment <b>would beep</b> (red) if that distance is below the limit <i>and</i> it sits inside the walking corridor. This is a <b>simplified</b> check (distance and sideways position only; the vest's real rule also looks at height, floor and its 3-frame rule), so it shows what the segment idea does, not what the vest would do. There is no ground truth here: the tree frames (307, 312, 367, 371, 437) are the only ones you told me should be silent, and 371 has a really near awning on its left. Click a segment to pin it.</div>
+<div class=bar><span id=frames></span></div>
+<div class=bar><label>Depth source <select id=src></select></label><label>beep if nearer than <b id=nv>1.0</b> m <input id=near type=range min=0.4 max=5 step=0.1 value=1.0></label>
+<label>corridor half-width <b id=wv>0.6</b> m <input id=wid type=range min=0.2 max=1.5 step=0.05 value=0.6></label><label>colour <select id=col><option value=dist>by distance</option><option value=plain>plain outlines</option></select></label></div>
+<div id=wrap><canvas id=c width=656 height=492 style="width:100%;max-width:900px"></canvas><div id=side><div id=info class=note style="margin:0"></div></div></div>
+<table id=tab></table>
+<script>
+const $=id=>document.getElementById(id);let D=null,cur=null,srcK='vest',L=null,IMG=null,LAB=null,pin=null,hov=null;
+function turbo(t){t=Math.min(1,Math.max(0,t));const r=34.61+t*(1172.33-t*(10793.56-t*(33300.12-t*(38394.49-t*14825.05)))),g=23.31+t*(557.33+t*(1225.33-t*(3574.96-t*(1073.77+t*707.56)))),b=27.2+t*(3211.1-t*(15327.97-t*(27814-t*(22569.18-t*6838.66))));return[r,g,b].map(v=>Math.max(0,Math.min(255,v)))}
+const cd=(z)=>turbo(1-(Math.log(z)-Math.log(0.4))/(Math.log(10)-Math.log(0.4)));
+fetch('fastsam_data.json').then(r=>r.json()).then(d=>{D=d;const ids=Object.keys(d.frames);$('frames').innerHTML=ids.map(i=>`<button data-i=${i}>${i}</button>`).join(' ');
+ $('frames').onclick=e=>{if(e.target.dataset.i)load(e.target.dataset.i)};$('src').innerHTML=Object.entries(d.sources).map(([k,v])=>`<option value=${k}>${v}</option>`).join('');load(ids[0])});
+['src','near','wid','col'].forEach(k=>$(k).oninput=()=>{srcK=$('src').value;$('nv').textContent=(+$('near').value).toFixed(1);$('wv').textContent=(+$('wid').value).toFixed(2);draw();table()});
+function pad(i){return String(i).padStart(6,'0')}
+function load(i){cur=i;pin=null;[...$('frames').children].forEach(b=>b.classList.toggle('on',b.dataset.i==i));
+ const a=new Image(),b=new Image();let n=0;const go=()=>{if(++n<2)return;const o=document.createElement('canvas');o.width=656;o.height=492;const x=o.getContext('2d');x.drawImage(b,0,0);LAB=x.getImageData(0,0,656,492).data;IMG=a;
+  const have=D.frames[i].have;[...$('src').options].forEach(op=>op.disabled=!have.includes(op.value));if(!have.includes(srcK)){srcK=have[0];$('src').value=srcK}draw();table()};
+ a.onload=go;b.onload=go;a.src=`sam_${pad(i)}_left.jpg`;b.src=`sam_${pad(i)}.png`}
+function seg(sid){return D.frames[cur].segs.find(s=>s.id==sid)}
+function info(s){return s?s.d[srcK]:null}
+function beeps(s){const d=info(s);return d&&d.med<+$('near').value&&Math.abs(d.x)<+$('wid').value}
+function draw(){if(!IMG)return;const c=$('c'),x=c.getContext('2d');x.drawImage(IMG,0,0);const im=x.getImageData(0,0,656,492),p=im.data,col={},plain=$('col').value=='plain';
+ for(const s of D.frames[cur].segs){const d=info(s);col[s.id]=beeps(s)?[255,40,40]:(d&&!plain?cd(d.med):(plain?[90,160,255]:[110,110,110]))}
+ for(let y=0;y<492;y++)for(let xx=0;xx<656;xx++){const k=y*656+xx,id=LAB[k*4];if(!id)continue;const cc=col[id];if(!cc)continue;const sel=(id==pin||id==hov);const al=beeps(seg(id))?0.55:(plain?0.12:0.4),o=k*4;
+  p[o]=p[o]*(1-al)+cc[0]*al;p[o+1]=p[o+1]*(1-al)+cc[1]*al;p[o+2]=p[o+2]*(1-al)+cc[2]*al;
+  const r=xx<655?LAB[(k+1)*4]:id,b=y<491?LAB[(k+656)*4]:id;if(r!=id||b!=id||sel){p[o]=sel?255:240;p[o+1]=sel?255:240;p[o+2]=sel?80:240}}
+ x.putImageData(im,0,0)}
+function at(e){const r=$('c').getBoundingClientRect(),x=Math.floor((e.clientX-r.left)/r.width*656),y=Math.floor((e.clientY-r.top)/r.height*492);return LAB&&x>=0&&y>=0&&x<656&&y<492?LAB[(y*656+x)*4]:0}
+$('c').onmousemove=e=>{const id=at(e);if(id!=hov){hov=id;draw();show(pin||hov)}};$('c').onclick=e=>{pin=at(e)||null;draw();show(pin);table()};
+function show(id){const s=seg(id);if(!s){$('info').innerHTML='<span class=k>Hover or click a segment.</span>';return}
+ let h=`<b>segment ${s.id}</b> &nbsp; <span class=k>${(s.area*100).toFixed(1)}% of the picture</span>`;
+ for(const [k,n] of Object.entries(D.sources)){const d=s.d[k];if(d===undefined)continue;h+=`<div>${k==srcK?'<b>':''}${n}${k==srcK?'</b>':''}: `+(d?`median <b>${d.med} m</b> (nearest tenth ${d.p10} m, farthest tenth ${d.p90} m), ${Math.round(d.valid*100)}% of it has a distance, sideways ${d.x} m`:'<span class=k>no distance for most of it</span>')+'</div>'}
+ $('info').innerHTML=h}
+function table(){if(!cur)return;const segs=[...D.frames[cur].segs].sort((a,b)=>((info(a)||{med:99}).med)-((info(b)||{med:99}).med));const ks=Object.keys(D.sources).filter(k=>D.frames[cur].have.includes(k));
+ $('tab').innerHTML='<tr><th>segment<th>area %<th>'+ks.map(k=>(k==srcK?'<u>':'')+D.sources[k].replace(/ \(.*/,'')+(k==srcK?'</u>':'')+' median m').join('<th>')+'<th>sideways m<th>beep?</tr>'+
+ segs.map(s=>{const d=info(s);return`<tr data-id=${s.id} class="${beeps(s)?'beep':''} ${pin==s.id?'sel':''}"><td>${s.id}<td>${(s.area*100).toFixed(1)}`+ks.map(k=>`<td>${s.d[k]?s.d[k].med:'–'}`).join('')+`<td>${d?d.x:'–'}<td>${beeps(s)?'yes':''}</tr>`}).join('');
+ $('tab').onclick=e=>{const r=e.target.closest('tr');if(r&&r.dataset.id){pin=+r.dataset.id;draw();show(pin);table()}}}
+</script></body></html>
