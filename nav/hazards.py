@@ -13,6 +13,7 @@ OBST_BASE, OBST_SIGMAS = 0.15, 2.5   # obstacle if height > 0.15 + 2.5*sigma_h(r
 
 def sigma_h(r): return NOISE_K * r + 0.01
 MAX_RANGE = 5.0
+EDGE_MARGIN_PX = 4.0      # see Geometry.project
 MIN_BLOB_PX, MIN_BLOB_SIDE = 600, 22      # a real obstacle is a solid blob at least ~0.1 m across at 2 m
 MIN_POINTS = 90         # min depth pixels in a zone to count as an obstacle (rejects speckle)
 
@@ -30,13 +31,18 @@ class Geometry:
         h, w = sd.size[::-1]
         u, v = np.meshgrid(np.arange(w, dtype=np.float32), np.arange(h, dtype=np.float32))
         self.xr, self.yr = (u - sd.cx) / sd.f, (v - sd.cy) / sd.f
+        self.u, self.fB = u, sd.f * sd.B
         self.cam_height, self.th = cam_height, math.radians(pitch_deg)
 
     def set(self, cam_height, pitch_deg):
         self.cam_height, self.th = cam_height, math.radians(pitch_deg)
 
     def project(self, depth):
-        z = depth
+        # Left-edge strip: a left-image pixel at column u with disparity d = f*B/z has its partner at column u-d in the right image; if that is
+        # off the picture (u < d + margin) the stereo network is guessing, and it guesses 'very near' (marked false alarms on walls and plants at the picture edge).
+        with np.errstate(divide="ignore", invalid="ignore"):
+            blind = self.u < self.fB / depth + EDGE_MARGIN_PX
+        z = np.where(blind, np.nan, depth).astype(depth.dtype, copy=False)
         x, y = self.xr * z, self.yr * z
         c, s = math.cos(self.th), math.sin(self.th)
         return z * c - y * s, x, self.cam_height - (z * s + y * c)   # F, X, height

@@ -88,7 +88,7 @@ const $=id=>document.getElementById(id);let D=null,sel=new Set(['FP','FN','TP'])
 function eff(w,x){const g=D.gt[w+':'+x.i];if(g!=='bad')return x.sound?'TP':'TN';return x.sound?'FP':'FN'}
 function setMode(m){MODE=m;location.hash=m=='fusion'?'#fusion':(m=='raft'?'#raft':'');load()}
 async function load(){D=await (await fetch('/review/index?mode='+MODE)).json();
- $('md').innerHTML='<span style="color:#8b949e">RAFT-Stereo decisions on the exposure-capped walks (every 2nd frame). Where RAFT sounds it counts as correct (TP) until you mark Prediction wrong (then FP). A frame where RAFT is silent but should have sounded: press the RAFT silent button, mark Prediction wrong (then FN).</span>';
+ $('md').innerHTML='<span style="color:#8b949e">RAFT-Stereo decisions on the exposure-capped walks (every recorded frame). Where RAFT sounds it counts as correct (TP) until you mark Prediction wrong (then FP). A frame where RAFT is silent but should have sounded: press the RAFT silent button, mark Prediction wrong (then FN).</span>';
  if(D.missing){$('sum').textContent=MODE!='raw'?'No review data for this mode yet (still being built).':'No review data yet: run  python3 -I tools/build_review.py';$('tbl').innerHTML='';$('grid').innerHTML='';return}
  $('sc').length=1;$('wk').length=1;const sc=[...new Set(D.walks.map(w=>w.scenario))];sc.forEach(s=>$('sc').add(new Option(s,s)));D.walks.forEach(w=>$('wk').add(new Option(w.walk.slice(9)+' ('+w.scenario+')',w.walk)));
  $('cls').innerHTML=['FP','FN','TP','TN'].map(c=>`<button id=b${c} class="${c=='TN'?'':'on '}${c}" onclick="tg('${c}')">${c=='TN'?'RAFT silent':c}</button>`).join('');draw()}

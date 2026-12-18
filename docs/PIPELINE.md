@@ -29,6 +29,7 @@ Contents
 22. RAFT-Stereo on the Hailo-8 - 23. Fast-FoundationStereo on the Hailo-8 - 24. Walk depth videos - 25. Blur hold test - 26. Exposure cap
 27. Sideways-shift fix and smoothing - 28. Full-size matching and RAFT live button - 29. /comparison page family - 30. Newer walks with exposure cap
 31. Matcher and segmentation survey - 32. Review pages and reference labels - 33. Hailo-10H note
+34. Walk guidance videos - 35. Left-edge blind strip fix
 
 ---
 
@@ -590,8 +591,30 @@ Reference v2: stereo splits real objects into fragments, so pieces within 25 px 
 The reference is a PROXY built from the vest's own stereo; only the 8 hand-labelled walks (`20261212_*`) have real labels, and the user states even these are inaccurate. On 22 hand-judged frames the reference agrees with me on 16 (small set, possibly tuned to it).
 
 ### 32.1 /review rebuilt on RAFT (2026-12-16)
-The page lists only the five exposure-capped walks (16 ms shutter on every frame). The prediction is RAFT-Stereo's: the vest's own logic (cue finder, levelling, arbiter) run on the RAFT depth, blur gate off, every 2nd frame (first 90 s of walk-outside). A frame where that makes a sound is RAFT positive and, as agreed, is taken as ground-truth positive, so it starts as TP. The buttons are "Prediction right / wrong" (saved in `captures/review/gt.json`): positive + wrong = FP, silent + wrong = FN. Silent frames are behind the "RAFT silent" button. The RAFT depth is raw (same as the depth videos): the vest's temporal filter, made for the stereo matcher, was measured to make RAFT patchy and is NOT applied. Note the recordings were made with the live RAFT switch off; raw stereo is not used on this page. Counts only, not accuracy. Builder: `tools/build_review_raft.py` on the PC; old data is in `captures/review_old_20261216/`.
+The page lists only the five exposure-capped walks (16 ms shutter on every frame). The prediction is RAFT-Stereo's: the vest's own logic (cue finder, levelling, arbiter) run on the RAFT depth, blur gate off, every recorded frame since 2026-12-18 (first 90 s of walk-outside; RAFT was first run on odd frames only, then on the even frames too). A frame where that makes a sound is RAFT positive and, as agreed, is taken as ground-truth positive, so it starts as TP. The buttons are "Prediction right / wrong" (saved in `captures/review/gt.json`): positive + wrong = FP, silent + wrong = FN. Silent frames are behind the "RAFT silent" button. The RAFT depth is raw (same as the depth videos): the vest's temporal filter, made for the stereo matcher, was measured to make RAFT patchy and is NOT applied. Note the recordings were made with the live RAFT switch off; raw stereo is not used on this page. Counts only, not accuracy. Builder: `tools/build_review_raft.py` on the PC; old data is in `captures/review_old_20261216/`.
 
 ## 33. Hailo-10H note (answer, unverified)
 
 The Fast-FoundationStereo port on the Hailo-8 failed for four reasons, none of them a missing operator name: 3D convolutions (compiler says OK but reads the 5-D volume wrongly: emulator max difference 2.5 on values ~0.3; rewritten as 2-D layers with depth folded into channels, stride-1 layers match to 1e-6, strided/transposed never written); the transposed (cross-covariance) attention blocks of the feature network (failed to parse; rewritten, 766-layer network parses, float emulator matches to 1e-5, int8 calibration never finished); the correlation lookup is a gather and stays on the Pi CPU (~250 ms in C with 4 steps, ~0.6 s numpy); speed (one (3,3,3) layer 257 ms vs (1,3,3) 18 ms because it spills to DDR; >= 3 such layers, so ~1 fps). Hailo-10H: no official per-operator table found; 40 TOPS INT4 / 20 TOPS INT8, own DDR link (may ease the spill, my reading); forum reports of attention problems with DFC 5.x; gather probably still CPU. Needs the 10H compiler and user guide to settle.
+
+## 34. Walk guidance videos (2026-12-17)
+
+`tools/make_walk_videos.py` makes one video per exposure-capped walk with the vest's sound as the audio track; `tools/publish_walk_guidance.py` puts them on `/comparison/walk_guidance.html`.
+
+- **What is in a video.** Camera frame | obstacle detection (red = makes a sound, yellow = seen but silent) | depth map, a LEFT / BOTH / RIGHT indicator, a timeline of when it beeps, and the audio.
+- **How the audio is made.** The depth model's maps go through the vest's own logic (`tools.replay.rerun`: cue finder, levelling, gate, steer, arbiter, blur gate off), and the resulting audio cues are fed to the same `nav.audio_daemon.Engine` that the vest uses, stepped in 20 ms blocks on the recorded timestamps. Beeps only (spoken lines are dropped in the published set).
+- **Variants** (4 per walk, 20 videos): RAFT-Stereo (`<walk>_guidance.mp4`), Fast-FoundationStereo (`_ffs_guidance`), and each of them fused with Depth Anything V2 (`_raft_da_guidance`, `_ffs_da_guidance`): a beep needs the stereo model and the relative-depth model to both put the obstacle in the nearest 35 % (`NEURAL_GATE=1`, `NEURAL_PCT=65`).
+- **Depth coverage.** RAFT on every recorded frame; Fast-FoundationStereo on every second frame (the other frames repeat the previous depth, so the panel title says which frame the depth is from).
+- **Caveats.** Offline PC depth, not the live vest. No ground truth. Beep counts per variant are in [EVALUATION.md](EVALUATION.md) and are counts, not accuracy.
+
+## 35. Left-edge blind strip fix (2026-12-18)
+
+**Symptom.** Frames marked "prediction wrong" on the review page beeped for a 0.5-0.6 m object that was only a strip of picture at the left edge.
+
+**Cause.** A left-image pixel at column `u` with disparity `d = f*B/z` has its partner at column `u - d` in the right image. When `u < d` the partner is outside the right picture; the network has nothing to match and guesses "very near". The same happens with any stereo network, not only RAFT.
+
+**Fix.** `Geometry.project` (`nav/hazards.py`) treats pixels with `u < f*B/z + EDGE_MARGIN_PX` (4 px) as no value (NaN), so they cannot become obstacle pixels. `Geometry` now keeps `self.u` and `self.fB`.
+
+**Effect (counts).** Of 14 frames marked wrong, 11 stopped sounding. Over the five exposure-capped walks, beeping frames: walk-1-left 178 -> 163, walk-2-left 179 -> 169, walk-3-left 160 -> 160, walk-outside 125 -> 88, walk-2-outside 145 -> 117; 111 frames lost a beep and 21 gained one (sampled: door frames and railings at the edge). Four of the 15 frames that were looked at were not fixed: two where both models agree the object is about 0.35 m away, one still sounding at 0.8 m, one where RAFT says 0.57 m and Fast-FoundationStereo about 3 m.
+
+**Not tested.** Whether a real, very close object at the extreme left edge is now missed for a moment on a live walk. `/review` was rebuilt on all frames with this fix; the previous builds are not kept in the repository.

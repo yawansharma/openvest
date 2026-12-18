@@ -2,7 +2,7 @@
 """Build the data behind the web page /review from RAFT-Stereo, for the exposure-capped walks only.
 The prediction is RAFT's: the vest's own logic (cue finder, level, arbiter) is run on RAFT depth, blur gate off.  A frame where that makes a sound is RAFT POSITIVE and, as agreed, is taken as ground-truth positive,
 so every one starts as TP.  The person then marks each frame 'Prediction right' / 'Prediction wrong' on the page:  positive+wrong -> FP,  silent+wrong -> FN,  silent+right -> TN (not shown).
-Only the frames RAFT was run on (every 2nd frame) are listed; blurred frames are tagged 'blurred'.  Raw stereo is not used.
+Only the frames RAFT was run on (every frame, odd and even) are listed; blurred frames are tagged 'blurred'.  Raw stereo is not used.
 usage (on the 20-core PC):  build_review_raft.py <walk> [<walk> ...]   then   build_review_raft.py --merge
 Output: captures/review/<walk>/<cls>_<frame>.jpg, entry.json, captures/review/index.json, depth_tiles/<walk>/{sgbm,raft}_<frame>.jpg"""
 import os, sys, json, hashlib, cv2, numpy as np
@@ -17,10 +17,10 @@ RAFT = os.environ.get("RAFT_DIR", os.path.join(ROOT, "walkvid")) + "/"
 TOL = 3
 
 
-def raft_depth_cache(d, recs, sd):
+def raft_depth_cache(d, recs, sd, model="raft"):
     """RAFT disparity -> depth like nav/depth.py (same invalid limits) but WITHOUT its temporal filter (measured: the filter makes RAFT patchy; the depth videos are raw too), one array per recorded frame; a frame RAFT was not run on repeats the one before.
     Written as depth_cache_raft.npz so the vest's own replay code can use it.  Returns the set of frame ids that RAFT really covers."""
-    z = np.load(RAFT + os.path.basename(d) + "_raft.npz"); ids = [int(i) for i in z["ids"]]; disp = z["disp"]
+    z = np.load(RAFT + os.path.basename(d) + "_%s.npz" % model); ids = [int(i) for i in z["ids"]]; disp = z["disp"]
     assert abs(float(z["f"]) - sd.f) < 1e-6 and abs(float(z["B"]) - sd.B) < 1e-9, "focal/baseline of the RAFT file differ from the calibration in use"
     dep_of = {}
     for n, i in enumerate(ids):
@@ -34,7 +34,7 @@ def raft_depth_cache(d, recs, sd):
         assert last is not None, "frame %d comes before the first RAFT frame" % r["i"]
         out.append(last)
     ver = hashlib.md5(open(os.path.join(ROOT, "nav", "depth.py"), "rb").read()).hexdigest()[:8]
-    np.savez(d + "/depth_cache_raft.npz.tmp.npz", depth=np.stack(out), ver=ver); os.replace(d + "/depth_cache_raft.npz.tmp.npz", d + "/depth_cache_raft.npz")
+    np.savez(d + "/depth_cache_%s.npz.tmp.npz" % model, depth=np.stack(out), ver=ver); os.replace(d + "/depth_cache_%s.npz.tmp.npz" % model, d + "/depth_cache_%s.npz" % model)
     return set(ids)
 
 
@@ -76,7 +76,7 @@ def build(w):
 
 def merge():
     e = [json.load(open(OUT + w + "/entry.json")) for w in sorted(os.listdir(OUT)) if os.path.exists(OUT + w + "/entry.json")]
-    json.dump({"walks": e, "tolerance_frames": TOL, "note": "prediction = RAFT-Stereo (vest logic on RAFT depth); its positives are taken as ground truth until you mark them; every 2nd frame"}, open(OUT + "index.json", "w")); print("merged", len(e), "walks")
+    json.dump({"walks": e, "tolerance_frames": TOL, "note": "prediction = RAFT-Stereo (vest logic on RAFT depth); its positives are taken as ground truth until you mark them; every recorded frame"}, open(OUT + "index.json", "w")); print("merged", len(e), "walks")
 
 
 if __name__ == "__main__":

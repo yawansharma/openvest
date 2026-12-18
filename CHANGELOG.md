@@ -1,6 +1,10 @@
 # Changelog / change log of this device (Pi 5, stereo IMX219)
 
 ## 2026-12-11
+- Left-edge blind strip fix (2026-12-18): a left-image pixel closer to the left edge than its own disparity has no partner in the right image, so the stereo depth there is a guess and it guesses 'very near' (RAFT-Stereo, but also any other network). `Geometry.project` (nav/hazards.py) now treats those pixels as no-value. Of 14 frames marked 'prediction wrong' on the review page, 11 stop sounding; over the five exposure-capped walks 111 beeping frames go silent and 21 start. The /review page was rebuilt on every recorded frame (RAFT now also run on the even frames).
+
+- Walk guidance videos with beeps only, Fast-FoundationStereo variants and Depth Anything V2 fusion variants (2026-12-18): 4 videos per walk, re-rendered after the left-edge fix (`docs/PIPELINE.md` section 34). Documentation overhaul: README, `docs/ARCHITECTURE.md`, `AUDIO.md`, `EVALUATION.md`, `OFFLINE_TOOLS.md`, `HARDWARE.md`, `FAQ.md`, `ROADMAP.md`, `SAFETY.md`, `CONTRIBUTING.md`, demo clips and figures in `docs/media/`.
+- Walk guidance videos (2026-12-17): `tools/make_walk_videos.py` (PC) makes one video per exposure-capped walk: camera | obstacle detection | RAFT depth + audio track from the vest's own audio engine run offline (beeps + spoken words) on RAFT-based decisions (blur gate off); `tools/publish_walk_guidance.py` puts them on /comparison/walk_guidance.html. Offline PC RAFT, not the live vest; no ground truth.
 - Problem: `camera_auto_detect` found no cameras at boot (cables/sensors fine; overlay never loaded).
   Note: i2c-13/14 are HDMI DDC buses, NOT camera buses; scanning them is meaningless.
 - Fix: `camera_auto_detect=0`, `dtoverlay=imx219,cam0`, `dtoverlay=imx219` in /boot/firmware/config.txt

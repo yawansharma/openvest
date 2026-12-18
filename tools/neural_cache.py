@@ -8,7 +8,7 @@ from nav.reldepth import RelDepth
 W = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "captures"); OUT = W + "/neural/"; os.makedirs(OUT, exist_ok=True)
 sd = StereoDepth(rows=(0.12, 1.0)); net = RelDepth()
 for w in sys.argv[1:]:
-    d = f"{W}/walks/{w}"; ids = [json.loads(l)["i"] for l in open(d + "/decisions.jsonl")]; rel = []; t0 = time.time()
+    d = f"{W}/walks/{w}"; ids = [json.loads(l)["i"] for l in open(d + "/decisions.jsonl")]; ids = [i for i in ids if i <= int(os.environ.get("MAXID", 10**9))]; rel = []; t0 = time.time()
     for i in ids:
         L = cv2.imread(f"{d}/left/{i:06d}.jpg"); R = cv2.imread(f"{d}/right/{i:06d}.jpg")
         L = cv2.resize(L, sd.size) if L.shape[1] != sd.size[0] else L; R = cv2.resize(R, sd.size) if R.shape[1] != sd.size[0] else R
