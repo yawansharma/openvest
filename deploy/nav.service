@@ -1,0 +1,20 @@
+[Unit]
+Description=Navigation helper (stereo depth + NPU detection + speech)
+After=network-online.target bluetooth.service user@1000.service
+Wants=user@1000.service
+Conflicts=camera-server.service
+
+[Service]
+User=admin
+WorkingDirectory=/home/admin/navigation
+Environment=PYTHONUNBUFFERED=1
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+ExecStart=/usr/bin/python3 -m nav.app
+KillMode=mixed
+TimeoutStopSec=10
+Restart=always
+RestartSec=3
+Nice=-5
+
+[Install]
+WantedBy=multi-user.target

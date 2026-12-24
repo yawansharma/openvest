@@ -27,6 +27,7 @@
 | [PROJECT_REPORT.md](PROJECT_REPORT.md) | The story and results so far |
 | [Paper: Depth Pro 2 on the Hailo-8](../paper/depthpro2_hailo/main.pdf) | Method, measurements, negative results (draft) |
 | [RESEARCH_IDEAS.md](RESEARCH_IDEAS.md) | Open research problems for this hardware |
+| [RESTORE.md](RESTORE.md) | Rebuild the Pi and server setup; where the data and models are |
 | [OPENVEST_PLAN.md](OPENVEST_PLAN.md) | The original plan |
 
 **Work on it**
