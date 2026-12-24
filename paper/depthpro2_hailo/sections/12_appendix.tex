@@ -1,0 +1,133 @@
+\section{Settings}
+\label{app:recipes}
+
+\begin{table}[ht]
+\centering\small
+\caption{Builds tested on the chip. ``Base'' means the settings listed below. The file size is that of the compiled binary.}
+\label{tab:map}
+\begin{tabularx}{\linewidth}{@{}l l X r r@{}}
+\toprule
+Build & Our file & Weights and recipe & MB & Contexts \\ \midrule
+First version & speedtest & rewritten graph, one stream, default settings & 39.7 & 10 \\
+\ptq{} & p9 & separate stream, rescaled; base & 52.7 & 15 \\
+\ptqw{} & p12 & as \ptq{}; base and 16 bits for all products & 57.2 & 15 \\
+\rot{} & r1 & rotated, rescaled, not retrained; base & 57.4 & 15 \\
+\rt{} & q1 & as \ptq{}, retrained; base & 52.7 & 15 \\
+\rra{} & rg1 & rotated (offsets as biases), rescaled, retrained; base & 57.1 & 15 \\
+\rrz{} & rf0 & rotated (offsets in LayerNorm), seed 0, rescaled, retrained; base & 57.0 & 15 \\
+\rro{} & rf1 & as \rrz{}, seed 1; base & 57.3 & 15 \\
+\rrh{} & rf0h & weights of \rrz{}; base and 16 bits in the last four layers & 58.4 & 15 \\
+\rrc{} & rf0c & weights of \rrz{}; as \rrh{} and 16 bits in 8 layers of the special-token path and 19 normalisation layers & 64.5 & 15 \\
+\rrw{} & vw & rotated, rescaled, retrained with varied pictures and these layers wide; as \rrc{} & 64.5 & 15 \\
+\rcal{} & rf1d & weights of \rro{}; base, 32 of 256 calibration pictures darkened & 57.3 & 15 \\
+\rdz{} & dk0 & as \rrz{}, dark pictures in retraining and calibration; base & 57.0 & 15 \\
+\rdo{} & dk1 & as \rro{}, dark pictures in retraining and calibration; base & 57.3 & 15 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{Base settings of the conversion} In the vendor's script language, version 3.34:
+{\footnotesize
+\begin{verbatim}
+pre_quantization_optimization(matmul_correction, layers={matmul*},
+                              correction_type=zp_comp_block)
+model_optimization_config(negative_exponent, layers={*}, rank=0)
+quantization_param([output_layer1], precision_mode=a16_w16)
+quantization_param({ew_add*}, precision_mode=a16_w16)
+model_optimization_config(calibration, batch_size=8, calibset_size=256)
+pre_quantization_optimization(ew_add_fusing, policy=disabled)
+\end{verbatim}}
+\noindent \ptqw{} adds
+{\footnotesize
+\begin{verbatim}
+quantization_param({ew_mult*}, precision_mode=a16_w16)
+quantization_param({matmul*}, precision_mode=a16_w16)
+\end{verbatim}}
+\noindent and \rrh{} adds
+{\footnotesize
+\begin{verbatim}
+quantization_param([conv147, deconv7, conv148, conv149],
+                   precision_mode=a16_w16)
+\end{verbatim}}
+\noindent Layer names are assigned by the parser and hold for our export only.
+
+\paragraph{Settings of the compiler} These shortened the search for a placement from 82 to 23 minutes without a loss of speed on the chip:
+{\footnotesize
+\begin{verbatim}
+allocator_param(num_of_workers=40, compilation_num_threads=40)
+context_switch_param(mode=enabled, slotter_chances=5,
+                     max_*_utilization=0.6)
+\end{verbatim}}
+\noindent The last entry stands for the three separate limits on control, compute and memory.
+
+\section{Retraining settings}
+\label{app:train}
+Table~\ref{tab:train} lists the settings of the two main runs.
+\begin{table}[ht]
+\centering\small
+\caption{Settings of the retraining for \rrz{} and \rro{}.}
+\label{tab:train}
+\begin{tabularx}{\linewidth}{@{}l X@{}}
+\toprule
+Setting & Value \\ \midrule
+Batch, steps & 32 pictures, 4{,}000 steps; checkpoints every 500 steps \\
+Optimiser & AdamW, $\beta=(0.9,0.99)$, no weight decay, gradient norm limited to 1.0 \\
+Rate & $10^{-4}$ times the root mean square of each tensor; twice that for the decoder; 200 steps of warm-up; cosine to 2\pc{} \\
+Random errors & $\nu=0.1$, faded in over the first 15\pc{} of steps \\
+Ranges & running average with weight 0.02 for each new batch \\
+Loss & Equation~\eqref{eq:loss}, $\lambda=1$ \\
+Zoom and mirroring & crop of 0.6 to 1 of the picture for 60\pc{} of pictures; mirrored with probability $\frac12$ \\
+Light and colour & for 70\pc{} of pictures: gamma $\pm35$\pc{}, brightness $\pm35$\pc{}, colour balance $\pm8$\pc{}, contrast $\pm25$\pc{}, noise up to 0.015 \\
+Stored size & $320\times240$ pixels, resampled to $256\times192$ \\
+Computer & two NVIDIA RTX 4090 cards, 80 processor threads, 131\,GB of memory; about 37 minutes for 4{,}000 steps \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{Darkened pictures} A picture with values between 0 and 1 is raised to a power between 1 and 2.5, multiplied so that its mean brightness falls to a target drawn between 4 and 40 of 255 (evenly on a logarithmic scale), and given noise with a standard deviation of 0.3 to 2 grey levels. For calibration this was done once for every eighth of the 256 pictures. For \rdz{} and \rdo{} it was also done anew for a quarter of every training batch, with all other settings as in Table~\ref{tab:train}. The checkpoint was then chosen on normal and darkened Validation pictures together.
+
+
+\section{Distance ratios for all builds}
+\label{app:dist}
+Table~\ref{tab:dist} gives the numbers behind Figure~\ref{fig:dist} for all builds.
+\begin{table}[ht]
+\centering\small
+\caption{Median of the distance on the chip divided by the distance from the original network, by distance (Test-292). The first row gives the number of pixels in thousands.}
+\label{tab:dist}
+\begin{tabular}{@{}l rrrrrrr@{}}
+\toprule
+ & \multicolumn{7}{c}{Distance according to the original network (m)} \\ \cmidrule(l){2-8}
+Build & 0.3--1 & 1--1.5 & 1.5--2 & 2--3 & 3--4 & 4--6 & 6--10.2 \\ \midrule
+Pixels ($10^3$) & 33 & 196 & 433 & 1{,}344 & 2{,}355 & 3{,}646 & 4{,}210 \\ \midrule
+\ptq{} & 1.45 & 1.15 & 1.10 & 1.11 & 1.08 & 1.06 & 1.00 \\
+\rot{} & 1.11 & 1.07 & 1.08 & 1.06 & 1.06 & 1.04 & 0.99 \\
+\rt{} & 1.55 & 1.17 & 1.06 & 0.99 & 0.97 & 0.98 & 0.95 \\
+\rra{} & 1.20 & 1.06 & 1.03 & 1.01 & 1.00 & 1.01 & 1.00 \\
+\rrz{} & 1.15 & 1.06 & 1.04 & 1.01 & 1.00 & 1.01 & 0.98 \\
+\rro{} & 1.08 & 1.06 & 1.04 & 1.01 & 1.00 & 1.01 & 1.00 \\
+\rrh{} & 1.14 & 1.06 & 1.03 & 1.00 & 1.00 & 1.01 & 0.99 \\
+\rrc{} & 1.32 & 1.04 & 1.02 & 1.00 & 0.99 & 1.01 & 1.00 \\
+\rrw{} & 1.31 & 1.03 & 1.02 & 1.00 & 0.99 & 1.00 & 0.99 \\
+\rcal{} & 1.06 & 1.05 & 1.01 & 1.00 & 1.00 & 1.00 & 1.00 \\
+\rdz{} & 1.34 & 1.08 & 1.06 & 1.03 & 1.02 & 1.03 & 1.01 \\
+\rdo{} & 1.03 & 1.02 & 1.01 & 1.01 & 1.01 & 1.02 & 1.01 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Checks that we recommend}
+\label{app:checks}
+\begin{enumerate}
+\item After each rewrite, run the original and the new graph on real pictures and compare the outputs. Accept only floating-point noise, or a deviation that you can explain.
+\item Run the vendor's emulator in full precision once. If it agrees with your reference, every later error is a rounding error.
+\item Print the largest absolute value of every tensor, split by kind of token.
+\item Round one tensor at a time in a simple simulation, to see which ones matter.
+\item Use pictures for the score that are not used for calibration, and keep whole recordings apart.
+\item Include the extremes that the device will meet in the calibration pictures, above all darkness. Check the brightness of the set before using it.
+\item Report the typical, the one-in-ten and the worst picture. Look at the worst.
+\item Repeat a few pictures with noise of one grey level and with slightly changed brightness. If the output jumps, a single test per picture means little.
+\item Darken, blur and overexpose the input step by step until the output breaks, and note where.
+\item Compare on the chip before believing any gain of less than about three points.
+\item Give ranges for differences, by a method that respects the similarity of neighbouring frames.
+\item Check what a batch means to the network before using it as a teacher.
+\end{enumerate}

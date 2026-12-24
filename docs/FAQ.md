@@ -13,7 +13,7 @@ Speech is slow and tiring. A short beep carries direction (which ear) and distan
 The lane is 1.2 m wide and 1 m long on purpose, to keep alerts rare. At walking speed that is only one to two seconds of warning, which is a known limit. The range can be changed live (`/wedge`) but has not been studied.
 
 **Is RAFT-Stereo running on the vest?**
-No. The live vest uses OpenCV SGBM. RAFT-Stereo and Fast-FoundationStereo run on a PC from recorded walks. A RAFT-on-Hailo build exists as an experiment and runs at 2–3.6 fps with errors on far trees.
+Not by default any more. It was the depth source from 2026-12-18; since 2026-12-23 the vest starts with Depth Pro 2 Small on the Hailo-8 (`DP2_START=1`), and a dashboard button switches back to RAFT (about 2 frames per second). See [PIPELINE.md §38](PIPELINE.md).
 
 **Which depth model is best?**
 We do not know. There is no trustworthy ground truth. See [EVALUATION.md](EVALUATION.md) for what the numbers can and cannot say.
@@ -28,7 +28,7 @@ A point near the left edge has its matching point outside the right image, so th
 Yes, but you must recalibrate (`/calibrate`) and check the baseline, focal length and the left/right order. Rows of left and right pictures must line up after rectification.
 
 **Do I need the Hailo chip?**
-The geometric obstacle path (SGBM → cues → beeps) does not. The object labels and the optional neural depth check do.
+The geometric obstacle path (stereo depth → cues → beeps) does not. The object labels and the optional neural depth check do.
 
 **It is quiet and nothing happens.**
 Check `systemctl is-active nav`, that the earbuds are connected (`bluetoothctl connect <mac>`; they do not reconnect after a reboot), and the dashboard at `:8080`. If vision is lost the vest should speak.

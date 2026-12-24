@@ -11,7 +11,7 @@ Nothing here is promised or scheduled. It is the honest list of what is missing,
 
 ## 2. Make the live path fast enough to walk with
 
-- [ ] **Frame rate and latency** (**needs a decision**): full-size matching is about 5.5 fps; half-size is 10–12 fps. Target more than 10 fps at full quality.
+- [ ] **Depth Pro 2 on walks**: it is the live source (about 14 pictures/s on the chip) but is untested on walks and against true distances. Measure end-to-end warning delay.
 - [ ] Pair left and right frames by sensor timestamp instead of reading the cameras one after the other (about 66 ms apart today).
 - [ ] Short-range second pass to cover the blind zone under 0.41 m.
 
@@ -19,7 +19,7 @@ Nothing here is promised or scheduled. It is the honest list of what is missing,
 
 - [ ] Far trees, glare and motion blur make stereo read far things as near.
 - [ ] Look into the four marked frames that the left-edge fix did not change (see [EVALUATION.md](EVALUATION.md)).
-- [ ] A dense depth network on the Hailo-8 (RAFT-Stereo runs at 2–3.6 fps today; the Fast-FoundationStereo port was stopped, see [PIPELINE.md §22–§23](PIPELINE.md#22-raft-stereo-on-the-hailo-8-experiment-not-in-the-live-service)).
+- [ ] A dense depth network on the Hailo-8 (RAFT-Stereo now runs live at about 2 fps; the Fast-FoundationStereo port was stopped, see [PIPELINE.md §22–§23](PIPELINE.md#22-raft-stereo-on-the-hailo-8-experiment-not-in-the-live-service)).
 - [ ] Optional: hold the last sharp depth map for a few blurred frames (demonstrated offline only).
 
 ## 4. Hardware

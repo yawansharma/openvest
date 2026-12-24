@@ -1,0 +1,141 @@
+\section{When the depth map collapses}
+\label{sec:dark}
+
+\subsection{How it was found}
+Median errors on Test-292 improved with almost every step, but the worst frame did not: 103\pc{} before retraining, and 174 to 241\pc{} in the first six builds that were rotated and retrained. We looked at the worst frames one by one. For \rra{}, \rrz{}, \rrh{}, \rrc{} and \rrw{} the worst frame is the same one, and it is the darkest in the set, with a mean brightness of 16 of 255. For \rro{} it is an ordinary, well-lit corridor. In both cases the depth map is not merely inaccurate. It is a field of blobs with no relation to the scene. We call this a \emph{collapse}. The largest errors of \ptq{} look different: the scene is still recognisable, but everything is placed much too close.
+
+We first believed that retraining was the cause, and that only dark pictures were affected. Both beliefs were wrong, as the following tests show. The collapse in the dark has a cause that we could find and remove. The rare collapse in good light remains.
+
+\subsection{Controlled darkening}
+We darkened 32 pictures step by step and compared the chip with the full-precision network on the same dark picture (Table~\ref{tab:darksyn}). Down to a mean brightness of 25 (of 255) all builds hold. Between 25 and 10 every rotated build in the second group of the table collapses, also \rot{}, which was never retrained. The third group is explained in Section~\ref{sec:cause}. The two builds without rotation degrade more gradually, and \rt{}, which was retrained, stays at or below 11\pc{} at every level. The full-precision version of the weights of \rrz{} shows only 4 to 6\pc{} error throughout. The collapse is therefore caused by rounding, and not by what the network has learned. Retraining alone does not bring it about, and it happens without retraining.
+
+\begin{table}[t]
+\centering\small
+\caption{Typical error on 32 artificially darkened pictures, by mean brightness (0--255), in per cent. ``Brightened'' means that the picture was multiplied by the gain of \eqref{eq:gain} first.}
+\label{tab:darksyn}
+\begin{tabular}{@{}l rrrr rrrr@{}}
+\toprule
+ & \multicolumn{4}{c}{as it is} & \multicolumn{4}{c}{brightened} \\ \cmidrule(lr){2-5}\cmidrule(l){6-9}
+Build & 40 & 25 & 16 & 10 & 40 & 25 & 16 & 10 \\ \midrule
+\rrz{}, not rounded & 4 & 4 & 5 & 6 & -- & -- & -- & -- \\ \midrule
+\ptq{} & 11 & 12 & 13 & 33 & 9 & 11 & 12 & 14 \\
+\rt{} & 5 & 6 & 9 & 11 & 5 & 7 & 7 & 9 \\ \midrule
+\rot{} & 7 & 9 & 200 & 160 & 8 & 7 & 7 & 11 \\
+\rra{} & 5 & 5 & 18 & 352 & -- & -- & -- & -- \\
+\rrz{} & 6 & 5 & 304 & 343 & 5 & 6 & 7 & 9 \\
+\rro{} & 5 & 6 & 154 & 146 & 5 & 6 & 6 & 9 \\
+\rrc{} & 6 & 6 & 324 & 297 & -- & -- & -- & -- \\
+\rrw{} & 4 & 5 & 375 & 295 & 4 & 6 & 7 & 7 \\ \midrule
+\rcal{} & 4 & 5 & 6 & 9 & 5 & 5 & 6 & 10 \\
+\rdz{} & 6 & 7 & 9 & 9 & 6 & 8 & 7 & 9 \\
+\rdo{} & 5 & 4 & 6 & 8 & 6 & 8 & 7 & 9 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Real dark frames}
+We looked at every third frame of all recordings (4{,}522 frames) and collected the 94 darkest, from 13 recordings. Thirty-three of them have a mean brightness below 20 at the network's input. This is 0.7\pc{} of the frames, few enough to disappear in any average. But every night walk will contain them. Table~\ref{tab:darkreal} and Figure~\ref{fig:dark} show what happens. On the 33 frames below 20, the six rotated builds of the second group are off by more than 50\pc{} in 18 to 28 cases, \ptq{} in 8, and \rt{} in one. Most of the blobs in a collapsed depth map are reported as \emph{close}. For a warning device that means constant false alarms, and the real step or railing is lost among them.
+
+\begin{table}[t]
+\centering\small
+\caption{Real dark frames on the chip: typical error (\%) as it is $\to$ brightened, and in brackets the number of frames with more than 50\pc{} error. The reference is always the full-precision network on the picture \emph{as it is}.}
+\label{tab:darkreal}
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}l lll@{}}
+\toprule
+ & \multicolumn{3}{c}{Mean brightness at the network input} \\ \cmidrule(l){2-4}
+Build & below 12 (18 frames) & 12 to 20 (15 frames) & above 20 (61 frames) \\ \midrule
+\ptq{} & 33.1 $\to$ 18.4 \ (6 $\to$ 0) & 22.5 $\to$ 21.7 \ (2 $\to$ 1) & 16.5 $\to$ 16.1 \ (3 $\to$ 1) \\
+\rt{} & 16.6 $\to$ 18.1 \ (0 $\to$ 0) & 17.1 $\to$ 15.0 \ (1 $\to$ 1) & 11.1 $\to$ 11.0 \ (1 $\to$ 1) \\ \midrule
+\rot{} & 114.2 $\to$ 16.5 \ (18 $\to$ 1) & 69.3 $\to$ 19.4 \ (10 $\to$ 1) & 11.3 $\to$ 11.5 \ (5 $\to$ 1) \\
+\rra{} & 166.2 $\to$ 18.1 \ (13 $\to$ 1) & 22.7 $\to$ 14.8 \ (5 $\to$ 0) & 9.6 $\to$ 10.3 \ (0 $\to$ 4) \\
+\rrz{} & 255.6 $\to$ 22.5 \ (17 $\to$ 0) & 60.5 $\to$ 17.2 \ (8 $\to$ 2) & 11.1 $\to$ 10.5 \ (0 $\to$ 2) \\
+\rro{} & 79.1 $\to$ 16.9 \ (14 $\to$ 0) & 58.2 $\to$ 16.5 \ (8 $\to$ 1) & 8.6 $\to$ 8.3 \ (1 $\to$ 1) \\
+\rrc{} & 199.6 $\to$ 19.6 \ (18 $\to$ 0) & 30.7 $\to$ 18.1 \ (7 $\to$ 1) & 9.6 $\to$ 9.8 \ (1 $\to$ 3) \\
+\rrw{} & 231.3 $\to$ 15.1 \ (18 $\to$ 0) & 69.9 $\to$ 18.5 \ (10 $\to$ 1) & 9.4 $\to$ 9.0 \ (0 $\to$ 2) \\ \midrule
+\rcal{} & 14.0 $\to$ 23.3 \ (0 $\to$ 2) & 17.0 $\to$ 18.3 \ (2 $\to$ 0) & 9.0 $\to$ 8.7 \ (1 $\to$ 1) \\
+\rdz{} & 14.7 $\to$ 18.3 \ (1 $\to$ 0) & 19.0 $\to$ 22.0 \ (1 $\to$ 1) & 9.6 $\to$ 8.5 \ (0 $\to$ 2) \\
+\rdo{} & 12.5 $\to$ 20.7 \ (1 $\to$ 0) & 14.4 $\to$ 17.6 \ (1 $\to$ 1) & 8.8 $\to$ 8.5 \ (1 $\to$ 1) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{All recordings, in any light}
+\label{sec:scan}
+A collapse in a well-lit corridor cannot be explained by darkness. To learn how often this happens we ran eleven builds and the full-precision network on all 4{,}522 frames. This set includes the recordings used for retraining, so its typical errors (6.2 to 7.1\pc{} for the retrained builds, 8.6\pc{} for \rot{}, 11.3\pc{} for \ptq{}) are not a fair test. We use it only to count rare failures. Table~\ref{tab:scan} gives the counts.
+
+\begin{table}[t]
+\centering\small
+\caption{Number of frames with more than 50\pc{} and more than 100\pc{} error on the chip, among 4{,}522 frames from all recordings, by mean brightness. Neighbouring frames are similar, so the counts are not independent events. The first group holds the 33 darkest frames of Table~\ref{tab:darkreal} and one more that was missing there.}
+\label{tab:scan}
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}l cc cc cc@{}}
+\toprule
+ & \multicolumn{2}{c}{below 20 (34 frames)} & \multicolumn{2}{c}{20 to 40 (250 frames)} & \multicolumn{2}{c}{above 40 (4{,}238 frames)} \\ \cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(l){6-7}
+Build & $>$50 & $>$100 & $>$50 & $>$100 & $>$50 & $>$100 \\ \midrule
+\ptq{} & 8 & 1 & 8 & 0 & 54 & 5 \\
+\rt{} & 1 & 0 & 4 & 0 & 17 & 2 \\ \midrule
+\rot{} & 29 & 17 & 6 & 2 & 15 & 4 \\
+\rra{} & 19 & 17 & 1 & 1 & 16 & 5 \\
+\rrz{} & 26 & 21 & 1 & 0 & 15 & 7 \\
+\rro{} & 23 & 11 & 2 & 0 & 14 & 7 \\
+\rrc{} & 26 & 21 & 2 & 0 & 13 & 6 \\
+\rrw{} & 29 & 24 & 0 & 0 & 7 & 1 \\ \midrule
+\rcal{} & 2 & 1 & 3 & 1 & 18 & 8 \\
+\rdz{} & 2 & 1 & 0 & 0 & 10 & 3 \\
+\rdo{} & 2 & 1 & 2 & 1 & 13 & 6 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+In the dark, the groups are far apart. In ordinary light they are not. There, errors above 50\pc{} occur in 7 to 18 of 4{,}238 frames for every retrained build, rotated or not, in 15 for \rot{}, and in 54 for \ptq{}. For the retrained builds that is about one frame in 235 or fewer, and the differences between them are too small to rank them. Some frames are difficult for all: one frame is above 50\pc{} in \rot{} and in all nine retrained builds, and 8 of the 14 failures of \rro{} are also failures of \rrz{}. The very large errors are less predictable. \rrz{} and \rro{} each exceed 100\pc{} on seven frames, and only one of these is common to both. No choice among our builds removes such failures.
+
+\subsection{A brittle failure}
+We took the two well-lit frames on which \rro{} and \rra{} fail and repeated them on the chip. The result is the same every time, alone or in a sequence: 182\pc{} for \rro{} in five of five runs, 153\pc{} for \rra{} in five of five. The neighbouring frames are at 2 to 6\pc{}. We then changed the pictures very slightly.
+\begin{itemize}
+\item \textbf{\rro{}.} Brightness changed by $\pm3$ or $\pm10$\pc{}: 4 to 5\pc{} error. Random noise of at most one grey level, eight times: 4 to 10\pc{}. Every change that we tried removed the collapse.
+\item \textbf{\rra{}.} Brightness $-10$, $-3$, $+3$, $+10$\pc{}: 454, 2, 527 and 4\pc{}. Noise of at most one grey level, eight times: two collapses above 600\pc{}, one error of 19\pc{}, and five results of 3 to 4\pc{}.
+\end{itemize}
+A change that no person could see decides between a good depth map and a meaningless one. In full precision the same weights give 2 to 4\pc{} on all these variants. A test that runs each picture once cannot show this, and one good result on a picture does not mean that the next, almost identical, picture is safe.
+
+\subsection{An attempt to find the layer}
+\label{sec:trace}
+The vendor's emulator shows the same behaviour, although not on exactly the same pictures. This allowed us to look inside. We collected 28 pictures (slightly changed versions of the failing frames, and eight real dark ones), kept twelve on which the emulated build collapsed, and computed one group of layers at a time in full precision. With all layers in full precision, every picture recovers. We could not get further than that. Restoring blocks 0 to 3 together, or blocks 4 to 7 together, still left at least nine of twelve pictures collapsed, for both \rro{} and \rra{}. Restoring only the decoder gave outputs more than a hundred thousand per cent off, which cannot be a property of the network. The emulator evidently does not support every mixture of rounded and full-precision layers, and we did not run a control on pictures that do not collapse. We therefore draw no conclusion about the layer. The next experiment succeeded where this one failed.
+
+\subsection{The cause: rotation, and ranges set without dark pictures}
+\label{sec:cause}
+Two builds separate the possible causes. Each differs from a known build in one respect.
+
+\paragraph{Rotation without retraining} \rot{} is \ptq{} with a rotation and nothing else. It fails on 28 of the 33 very dark frames, against 8 for \ptq{}. The rotation alone is therefore enough to cause the collapse.
+
+\paragraph{Dark pictures for calibration} The vendor's tool chooses the range of every tensor from the calibration pictures. Ours were spaced evenly over all recordings, and only one of the 256 had a mean brightness below 20. We darkened 32 of the 256 artificially, to mean brightnesses between 4 and 40, and converted the weights of \rro{} again. No weight was retrained and no other setting changed. This build, \rcal{}, fails on 2 of the 33 frames instead of 22 (Table~\ref{tab:darkreal}, Figure~\ref{fig:dark}). On the artificially darkened pictures it stays below 10\pc{} at every level, where \rro{} was off by about 150\pc{}. On Test-292 no difference from \rro{} can be found (Section~\ref{sec:big}). The remedy costs neither speed nor accuracy in ordinary light.
+
+The collapse in the dark is therefore a calibration error that the rotation exposes. A likely mechanism is that the rotation spreads every value over all channels. If a dark picture produces values outside the chosen ranges, all channels are then cut off at once, whereas without rotation only a few are. We have not measured this clipping inside the chip, so the mechanism remains a hypothesis. The effect of the calibration pictures is a measurement.
+
+\paragraph{Dark pictures for retraining} Before we knew this, we also suspected the retraining set: only 18 of its 2{,}250 pictures have a mean brightness below 20, and our augmentation changed brightness by about a third. We repeated the runs of \rrz{} and \rro{} with a quarter of every batch darkened, and calibrated both with the 32 dark pictures. The results, \rdz{} and \rdo{}, each fail on 2 of the 33 frames, just like \rcal{}. Retraining with dark pictures thus adds nothing that we can measure in the dark. This fits an earlier observation: in our own imitation of the chip, \rrz{} and \rro{} almost never collapsed on darkened pictures (at most 3 of 85), so the retraining had little to learn from. The two builds are nevertheless useful as a repetition. With \rcal{} they make three builds, from three sets of weights and two rotations, in which the remedy works.
+
+\paragraph{Limits} The recordings that contain the real dark frames also supplied training pictures, and calibration pictures were drawn from all recordings. The artificially darkened pictures of Table~\ref{tab:darksyn} do not share frames with the training set, and they give the same result. The error on very dark frames is still 12 to 19\pc{}, two to three times that in ordinary light.
+
+\subsection{Brightening the input}
+Before we found the cause, we tried a correction outside the network. Each picture is multiplied by
+\begin{equation}
+g=\operatorname{clip}\!\left(\frac{45}{\text{mean brightness}},\,1,\,6\right),
+\label{eq:gain}
+\end{equation}
+which leaves ordinary pictures untouched. It brings \rro{} from 22 failures among the 33 darkest frames to one, and \rot{} from 28 to two. It is useful when a build cannot be converted again. The builds calibrated with dark pictures do not need it: their number of failures hardly changes, and their typical error rises in every group below a brightness of 20. Part of that rise comes from the reference. The full-precision network itself gives a different answer when the picture is brightened, by 16\pc{} on frames below 12, by 12\pc{} between 12 and 20, and by 4\pc{} above. We do not know which of its answers is closer to the truth.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\footnotesize]
+\node[inner sep=0,anchor=north west](p) at (0,0){\includegraphics[width=.72\linewidth]{fig/dark.jpg}};
+\foreach \i/\t in {0/picture,1/brightened,2/original,3/{\rro{}},4/{\rro{}, bright.},5/{\textsc{DarkCal}}}{\node[rotate=90,anchor=south,font=\scriptsize] at ($(p.north west)!{(\i+.5)/6}!(p.south west)$){\t};}
+\end{tikzpicture}
+\caption{Staircases at night. From top to bottom: camera picture as it is; the same after \eqref{eq:gain}; full-precision network on the picture as it is; \rro{} on the chip on the picture as it is; \rro{} on the chip on the brightened picture; \rcal{} on the chip on the picture as it is. Mean brightness from left to right: 6, 11, 12, 21. Errors as it is: 143, 54, 332, 2\pc{}; brightened: 34, 17, 10, 10\pc{}; \rcal{}: 31, 22, 13, 12\pc{}. Colours as in Figure~\ref{fig:examples}. The first column shows that the darkest pictures remain inaccurate even without a collapse.}
+\label{fig:dark}
+\end{figure}
+
+\subsection{Would a check between frames help?}
+In ordinary light, all seven errors of \rro{} above 100\pc{} last for a single frame of the scan. We therefore asked whether a jump from one depth map to the next gives them away. The original network's own output changes by 16\pc{} (median over the picture) between neighbouring frames of the scan, which are three camera frames apart, and by more than 54\pc{} in one case of twenty, because the wearer moves and turns. If every jump above 50\pc{} is treated as suspect, 10 of the 14 failures of \rro{} are caught, and 4\pc{} of its good frames are flagged as well. This is a partial safeguard for well-lit scenes. It does not help against the collapse in the dark, which persists from frame to frame.
+
+\subsection{What we take from this}
+The builds with the best averages were, for one kind of picture, the worst. Neither the validation score nor Test-48 gave a warning, and the emulator showed the failure only when we gave it pictures that we already suspected. It became visible because we printed the worst frame next to the median and then looked at the pictures. Our first explanation, that retraining was to blame and only darkness mattered, was plausible and wrong. So was our first remedy, more retraining. Two builds that each changed one thing settled the question, and we should have made them first. The lesson for others is short: the calibration pictures must include the extremes that the device will meet, and this matters more after a rotation than before.

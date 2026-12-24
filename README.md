@@ -64,7 +64,7 @@ flowchart LR
 ```
 
 1. **Two cameras, 6 cm apart** (Waveshare IMX219-83). The same object appears a little shifted between the left and right picture; the shift (disparity) gives the distance: `depth = focal length × baseline / disparity`.
-2. **Stereo matching** turns the pair into a depth map. The live vest uses OpenCV SGBM on the Pi at 5–6 frames per second (10–12 at half size). Offline, deep networks (RAFT-Stereo, Fast-FoundationStereo) are compared on recorded walks.
+2. **Depth** comes from **Depth Pro 2 Small on the Hailo-8** (since 2026-12-23): a one-camera depth network, retrained for the chip, about 14 pictures per second on the chip. It has not been tested on a walk, and its distances have not been checked against true distance. A dashboard button switches back to stereo **RAFT-Stereo** (about 2 frames per second), where the shift between the two pictures gives the distance: `depth = focal length × baseline / disparity`. OpenCV SGBM is also still in the code. See [the paper](paper/depthpro2_hailo/main.pdf).
 3. **Geometry** converts each depth pixel into "how far ahead, how far left/right, how high above the floor".
 4. **The obstacle finder** keeps only big, solid, compact blobs that stand up from the floor inside a lane about 1.2 m wide and 1 m long. Thin streaks and speckle (typical stereo mistakes) are rejected.
 5. **The arbiter** requires a cue to persist for a few frames, ranks cues, and lets **one** sound play.
@@ -159,7 +159,7 @@ Of 14 frames the user had marked wrong, 11 stopped beeping; over the five walks 
 |---|---|
 | Camera bring-up, calibration, levelling | Testing with blind users |
 | Stereo depth, obstacle and floor-hazard cues | Judging the sounds by ear on the real earbuds |
-| Spatial beeps, speech, watchdogs | A stable, fast enough frame rate for walking (5–6 fps full size) |
+| Spatial beeps, speech, watchdogs | A walk test of the Depth Pro 2 depth source |
 | Recorder, replay, review page, offline depth lab | A tape-measure accuracy test |
 | 37 recorded walks, 5 with a short-shutter exposure cap | Far trees, glare and motion blur still cause false alarms |
 

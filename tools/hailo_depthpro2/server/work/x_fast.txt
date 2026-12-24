@@ -1,0 +1,2 @@
+allocator_param(num_of_workers=40, compilation_num_threads=40)
+context_switch_param(mode=enabled, slotter_chances=5, max_control_utilization=0.6, max_compute_utilization=0.6, max_compute_16bit_utilization=0.6, max_memory_utilization=0.6, max_input_aligner_utilization=0.6, max_apu_utilization=0.6)

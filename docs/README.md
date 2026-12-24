@@ -25,6 +25,8 @@
 | [AUDIO.md](AUDIO.md) | Sound design |
 | [EVALUATION.md](EVALUATION.md) | The evidence and its limits; the left-edge fix |
 | [PROJECT_REPORT.md](PROJECT_REPORT.md) | The story and results so far |
+| [Paper: Depth Pro 2 on the Hailo-8](../paper/depthpro2_hailo/main.pdf) | Method, measurements, negative results (draft) |
+| [RESEARCH_IDEAS.md](RESEARCH_IDEAS.md) | Open research problems for this hardware |
 | [OPENVEST_PLAN.md](OPENVEST_PLAN.md) | The original plan |
 
 **Work on it**

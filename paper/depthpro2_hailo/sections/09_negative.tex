@@ -1,0 +1,33 @@
+\section{What did not work}
+\label{sec:negative}
+
+Negative results are rarely published, although they cost most of the time. We list ours with the reason, as far as we know it.
+
+\begin{description}[leftmargin=1.2em,style=nextline]
+\item[Changing options while one error dominates] Six of the first recipes scored between 34 and 36\pc{}, several of them exactly 35.8\pc{}. The options were not useless; their effect was hidden behind the outliers.
+\item[Clipping the outliers] Capping the residual stream at 200 changed the full-precision network by 24\pc{}. Tight clipping after rotation gave mixed results (Table~\ref{tab:rot}).
+\item[Better weight rounding] Weight rounding alone costs 0.9\pc{}. We did not implement GPTQ or AWQ for this reason.
+\item[Fine-tuning by the vendor's tool] It improved the calibration pictures at first, but did not improve unseen pictures once the special tokens had their own stream.
+\item[Token equalisation by the vendor's tool] The option is meant for tokens with different ranges. Here it raised the typical error to 41\pc{}. It probably conflicts with our own rescaling or with the split stream; we did not investigate.
+\item[Sixteen bits by intuition] \ptqw{} widened 72 places around products. It was better in the emulator, not better on the chip, and 22\pc{} slower.
+\item[Sixteen bits by measurement] \rrh{} and \rrc{} widened the places that the imitation had named. The gain on the chip was within the uncertainty.
+\item[Large training steps] A rate of $5\times10^{-4}$ let the network drift by 7 to 8\pc{} from the original before any rounding.
+\item[A stronger loss on scale] Three times the weight on the picture-wide error did not lower the score.
+\item[More varied pictures] Adding 15{,}975 public photographs did not lower the score on our own recordings. It may still help in other places; our test cannot show that.
+\item[Averaging two builds] The average of the outputs of \rt{} and \rra{} was no better than \rra{} alone (6.8\pc{} against 6.5\pc{} on Test-48) at twice the cost.
+\item[A fixed correction curve] A curve fitted to the output of the chip did not carry over to other pictures, because the scale error changes from picture to picture.
+\item[Correcting the scale on the main processor] The full-precision network takes about 190\,ms per picture on four processor threads and 490\,ms on one, so it could run now and then to correct the scale. But the scale error changes from frame to frame, so a correction is out of date when it arrives.
+\end{description}
+
+One further option was excluded on purpose. A second depth network on the same chip, such as a stereo network, could supply the scale. It would share the accelerator with the first and slow down both.
+
+\section{Working with a closed tool chain}
+\label{sec:tools}
+
+\paragraph{Time} Conversion took 60 to 105 minutes, of which bias correction alone took about 48 minutes in a typical late run. Compilation first took 54 minutes. For \ptq{} with default settings, the search for a placement on the chip took 82 minutes. With fewer attempts per context and lower targets for the use of the chip it took 23 minutes, with the same speed on the chip (\ref{app:recipes}). Compilations use only a few processor cores for much of the time. Running several at once was the best use of a large machine.
+
+\paragraph{Memory} One conversion needs 10 to 18\,GB of main memory. This ended our first attempts on a desktop computer with 14\,GB.
+
+\paragraph{Silent refusals} The 16-bit setting is rejected for many layer types and combinations, and the message does not always name the reason. The tool's own report of errors per layer stopped with an error for our network. Another option, for softmax statistics, crashed in one of its two modes.
+
+\paragraph{A frozen accelerator} During the work the accelerator once stopped answering in the middle of a session. The program on the device, including the thread that was supposed to notice such failures, waited for it without end. \emph{The user would have heard nothing}, and silence sounds like ``no obstacle''. Reloading the driver brought back identification of the chip but no data; only a restart of the computer helped. For assistive devices the lesson is that supervision must not live in the process it supervises, and that silence must never be a possible sign of failure. Work on bit flips in deployed networks on the same chip \cite{bitflips} points in a similar direction.

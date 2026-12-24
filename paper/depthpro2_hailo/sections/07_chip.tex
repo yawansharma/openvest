@@ -1,0 +1,210 @@
+\section{Results on the chip}
+\label{sec:chip}
+
+\subsection{Thirteen builds on Test-48}
+Table~\ref{tab:chip48} gives the results on real hardware. Every build was run on the accelerator in the device itself, one picture at a time, and its output was stored. The chip is deterministic: the same picture gives the same output each time. Speeds were measured with the network alone on the chip.
+
+\begin{table}[t]
+\centering\small
+\caption{Real chip, Test-48. All errors are relative to the full-precision network, in per cent. ``Shape'' is the typical error that would remain with a perfect scale for each picture. ``Close'' refers to pixels within 1.5\,m.}
+\label{tab:chip48}
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}l r rrr r rr@{}}
+\toprule
+Build & Frames/s & Typical & p90 & Worst & Shape & \multicolumn{2}{c}{Close} \\ \cmidrule(l){7-8}
+ & & & & & & factor & $>\frac14$ too far \\ \midrule
+\ptq{} & 15.6 & 10.7 & 32.9 & 61.7 & 6.8 & 1.52 & 62 \\
+\ptqw{} & 12.1 & 10.8 & 28.2 & 62.2 & 6.3 & 1.65 & -- \\ \midrule
+\rot{} & 14.2 & 9.9 & 22.5 & 29.3 & 4.9 & 1.18 & 44 \\ \midrule
+\rt{} & 15.5 & 7.8 & 14.7 & 27.6 & 4.5 & 1.23 & 44 \\
+\rra{} & 14.2 & 6.5 & 17.4 & 27.9 & 3.8 & 1.15 & 35 \\
+\rrz{} & 14.2 & 6.2 & 16.6 & 28.7 & 3.3 & 1.17 & 28 \\
+\rro{} & 14.3 & 6.8 & 14.4 & 24.7 & 4.1 & 1.18 & 26 \\
+\rrh{} & 13.7 & 6.3 & 16.8 & 28.8 & 2.9 & 1.17 & 27 \\
+\rrc{} & 12.6 & 6.4 & 17.1 & 35.7 & 3.5 & 1.14 & 24 \\
+\rrw{} & 12.6 & 6.2 & 15.0 & 29.3 & 3.4 & 1.14 & 36 \\ \midrule
+\rcal{} & 14.3 & 7.7 & 14.0 & 20.2 & 3.6 & 1.17 & 20 \\
+\rdz{} & 14.2 & 8.1 & 16.7 & 30.9 & 4.1 & 1.27 & 57 \\
+\rdo{} & 14.3 & 6.5 & 15.1 & 26.7 & 3.8 & 1.13 & 30 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+All ten retrained builds have a lower typical error, p90 and worst picture than the two builds without rotation and retraining. The p90 falls from about 30\pc{} to about 15\pc{}, and close objects are placed 1.13 to 1.27 times too far instead of 1.52 times. \rot{}, which was rotated but not retrained, lies between the two groups. The last three builds were calibrated with dark pictures. They were made after the others and are explained in Section~\ref{sec:cause}.
+
+Among the builds made from rotated and retrained weights, however, Test-48 cannot name a winner. For \rra{}, \rro{}, \rrh{} and \rrc{} we resampled the pictures with replacement, and the 95\pc{} range for each difference from \rrz{} included zero; for \rra{}, for example, it ran from $-2.8$ to $+2.6$ points. A set of 48 pictures finds the large steps of this work and is blind to the small ones.
+
+\subsection{The emulator does not choose the winner}
+\label{sec:emu}
+According to the vendor's emulator, \ptqw{} should have been our best post-training build: 9.7\pc{} against 11.9\pc{} for \ptq{}. On the chip, both had the same typical error, \ptqw{} was a fifth slower, and close objects became slightly worse. Table~\ref{tab:emuchip} and Figure~\ref{fig:emuchip} compare the two.
+
+\begin{table}[t]
+\centering\small
+\caption{Typical and p90 error on Test-48 in the emulator and on the chip (\%).}
+\label{tab:emuchip}
+\begin{tabular}{@{}l rr rr@{}}
+\toprule
+ & \multicolumn{2}{c}{Typical} & \multicolumn{2}{c}{p90} \\ \cmidrule(lr){2-3}\cmidrule(l){4-5}
+Build & emulator & chip & emulator & chip \\ \midrule
+\ptq{} & 11.9 & 10.7 & 27.8 & 32.9 \\
+\ptqw{} & 9.7 & 10.8 & 26.3 & 28.2 \\
+\rot{} & 10.1 & 9.9 & 18.8 & 22.5 \\
+\rrz{} & 6.1 & 6.2 & 16.4 & 16.6 \\
+\rro{} & 7.4 & 6.8 & 15.7 & 14.4 \\
+\rrh{} & 5.9 & 6.3 & 15.8 & 16.8 \\
+\rrc{} & 5.7 & 6.4 & 14.4 & 17.1 \\
+\rrw{} & 6.9 & 6.2 & 14.7 & 15.0 \\
+\rcal{} & 6.3 & 7.7 & 15.7 & 14.0 \\
+\rdz{} & 8.0 & 8.1 & 14.7 & 16.7 \\
+\rdo{} & 6.7 & 6.5 & 13.8 & 15.1 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=7.6cm,height=7.6cm,xlabel={Error in the emulator (\%)},ylabel={Error on the chip (\%)},xmin=0,xmax=66,ymin=0,ymax=66,grid=major]
+\addplot[mut,densely dashed,line width=.8pt,domain=0:66]{x};
+\addplot[only marks,mark=*,mark size=2.1pt,draw=white,line width=.4pt,fill=cA] table[x=emu,y=chip]{data/chipemu.dat};
+\node[font=\footnotesize,text=mut,rotate=45,anchor=south] at (axis cs:54,54){equal};
+\end{axis}
+\end{tikzpicture}
+\caption{\ptq{} on the 48 pictures of Test-48, one dot per picture. The correlation is 0.59. The emulator gives the right order of magnitude, but says little about which pictures will fail.}
+\label{fig:emuchip}
+\end{figure}
+
+The emulator is right about large differences, such as the one between post-training and retrained builds. It is not reliable for differences of one or two points. It ranked \rrw{} behind \rrz{}, \rrh{} and \rrc{}, and in the larger chip test below \rrw{} has the lowest error of all. Our own imitation has the same weakness. It predicted a gain of 1.4 points for \rrh{} over \rrz{} that did not appear on the chip.
+
+\subsection{A larger test}
+\label{sec:big}
+To decide between the retrained builds we ran a larger test on the five recordings that had been kept out of retraining. We took 400 frames and dropped every frame that was almost identical to the one before it, which left 292. Neighbouring frames of a walk are not independent. We therefore computed ranges with a block bootstrap \cite{kunsch}: blocks of 20 neighbouring frames, 1{,}000 repeats.
+
+\begin{table}[t]
+\centering\small
+\caption{Real chip, Test-292. ``$>$20\,\%'' counts frames with more than 20\pc{} error. ``Scale'' is the typical size of the picture-wide offset, ``Shape'' the typical error without it. ``Close'' is the share of pixels within 1.5\,m that are placed more than a quarter too far; only 36 frames contain enough such pixels.}
+\label{tab:big}
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{@{}l r rrr r rr r@{}}
+\toprule
+Build & Frames/s & Typical & p90 & Worst & $>$20\,\% & Scale & Shape & Close \\ \midrule
+\ptq{} & 15.5 & 9.5 & 20.3 & 103.3 & 31 & 7.2 & 5.1 & 41 \\ \midrule
+\rot{} & 14.2 & 7.2 & 17.6 & 115.8 & 24 & 5.8 & 4.1 & 23 \\
+\rt{} & 15.4 & 6.9 & 15.4 & 34.6 & 15 & 5.1 & 3.5 & 44 \\ \midrule
+\rra{} & 14.1 & 5.6 & 13.3 & 241.4 & 13 & 4.0 & 3.5 & 20 \\
+\rrz{} & 14.2 & 5.6 & 13.9 & 238.6 & 13 & 4.3 & 3.3 & 22 \\
+\rro{} & 14.2 & 5.4 & 13.7 & 182.4 & 11 & 4.0 & 3.5 & 21 \\
+\rrh{} & 13.6 & 5.6 & 14.3 & 238.6 & 13 & 4.5 & 2.8 & 21 \\
+\rrc{} & 12.5 & 5.3 & 12.8 & 192.1 & 13 & 4.0 & 2.8 & 26 \\
+\rrw{} & 12.5 & 5.0 & 12.9 & 173.5 & 11 & 3.5 & 2.7 & 27 \\ \midrule
+\rcal{} & 14.3 & 5.5 & 14.1 & 195.3 & 12 & 3.9 & 3.6 & 22 \\
+\rdz{} & 14.2 & 5.8 & 14.0 & 275.5 & 9 & 4.3 & 3.5 & 36 \\
+\rdo{} & 14.3 & 5.3 & 13.3 & 52.6 & 11 & 3.5 & 3.5 & 18 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\centering\small
+\caption{Difference in typical error from \rrz{} on Test-292, in percentage points, with 95\pc{} ranges from the block bootstrap. Negative is better.}
+\label{tab:boot}
+\begin{tabular}{@{}l c l@{}}
+\toprule
+Build & 95\pc{} range & Reading \\ \midrule
+\ptq{} & $+3.1$ to $+5.3$ & clearly worse \\
+\rot{} & $+1.0$ to $+2.4$ & worse \\
+\rt{} & $+0.5$ to $+2.1$ & worse \\
+\rra{} & $-0.5$ to $+0.5$ & no difference found \\
+\rro{} & $-0.7$ to $+0.7$ & no difference found \\
+\rrh{} & $-0.3$ to $+0.1$ & no difference found \\
+\rrc{} & $-1.0$ to $+0.2$ & no clear difference \\
+\rrw{} & $-1.1$ to $-0.0$ & slightly better \\
+\rcal{} & $-0.8$ to $+0.5$ & no difference found \\
+\rdz{} & $-0.6$ to $+1.1$ & no difference found \\
+\rdo{} & $-0.9$ to $+0.2$ & no clear difference \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Tables~\ref{tab:big} and \ref{tab:boot} settle several questions.
+\begin{itemize}
+\item Rotation and retraining each help, and together they help most. The typical error is 9.5\pc{} with neither, 7.2\pc{} with rotation alone, 6.9\pc{} with retraining alone and 5.4 to 5.6\pc{} with both. Rotation alone is better than \ptq{} by 1.4 to 3.5 points and cannot be told apart from retraining alone ($-0.5$ to $+1.2$ points). \rt{} was trained at a higher rate than the others, so this is not a perfectly clean comparison.
+\item Rotation before retraining is worth it. \rt{} and \rrz{} could not be told apart on Test-48. Here \rt{} is worse by 0.5 to 2.1 points, and places far more of the close pixels too far away. The rotated builds pay for this with a serious weakness in dark scenes, unless dark pictures are used for calibration (Section~\ref{sec:dark}).
+\item The four rotated builds with the same bit widths or the last four layers widened are equal within the resolution of the test.
+\item More 16-bit layers buy little. \rrw{} has the lowest typical error, 5.0\pc{}, but the range of its advantage reaches zero. The \emph{mean} error is lower by 0.2 to 1.3 points for \rrc{} and by 0.2 to 1.6 for \rrw{}. Both are 12\pc{} slower.
+\item Dark pictures cost nothing in ordinary light. \rcal{} differs from \rro{} by $-0.7$ to $+0.5$ points. \rdo{} has the lowest typical error of all builds that run at 14 frames per second and the fewest close pixels that are too far away, but its lead over \rcal{} ($-0.8$ to $+0.5$ points) is within the noise, and its sister \rdz{} is on the other side, with more close pixels too far away than \rrz{} (by 0.4 to 28 percentage points).
+\item The worst frame became much worse. A post-training build that is mediocre everywhere has a worst frame of 103\pc{}. The first six rotated and retrained builds have worst frames of 174 to 241\pc{}, on which the depth map is meaningless, and two of the last three builds have them too. \rt{} has no such frame here, and \rdo{} only one of 53\pc{}, but the larger scan of Section~\ref{sec:scan} shows that neither is free of them. Section~\ref{sec:dark} examines this.
+\end{itemize}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=.8\linewidth,height=6cm,xlabel={Error of a frame (\%)},ylabel={Frames with at most this error (\%)},xmin=0,xmax=40,ymin=0,ymax=101,ymajorgrids,legend pos=south east]
+\addplot[cA,line width=1.5pt] table[x=err,y=frac]{data/cdf_p9.dat};
+\addplot[cB,line width=1.5pt] table[x=err,y=frac]{data/cdf_q1.dat};
+\addplot[cC,line width=1.5pt] table[x=err,y=frac]{data/cdf_rf1.dat};
+\legend{\ptq{},\rt{},\rro{}}
+\end{axis}
+\end{tikzpicture}
+\caption{Share of the 292 frames that stay below a given error, on the chip. At most 10\pc{} error is reached on 51\pc{} of frames by \ptq{} and on 81\pc{} by \rro{}. The axis is cut at 40\pc{}; a few frames lie beyond.}
+\label{fig:cdf}
+\end{figure}
+
+\subsection{Error against distance}
+Figure~\ref{fig:dist} shows by what factor the chip's distance differs from the original's, for pixels at different distances. \ptq{} is wrong in one direction: it places everything between 1 and 6\,m too far away, and below 1\,m by 45\pc{} at the median. Retraining without rotation removes most of the error beyond 1.5\,m but not at close range. \rro{} is within 6\pc{} of one from 1\,m upwards and 8\pc{} too far below 1\,m. The nearest bin has few pixels (33{,}361, against more than four million in the farthest) and comes from few frames, so its values are the least certain.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{semilogxaxis}[width=.8\linewidth,height=6cm,xlabel={Distance according to the original network (m)},ylabel={Distance on chip / original},xmin=.45,xmax=9,ymin=.9,ymax=1.62,xtick={.5,1,2,3,5,8},xticklabels={0.5,1,2,3,5,8},ymajorgrids,legend pos=north east]
+\addplot[mut,densely dashed,line width=.8pt,domain=.45:9,forget plot]{1};
+\addplot[cA,line width=1.4pt,mark=*,mark size=2pt] table[x=d,y=med]{data/bin_p9.dat};
+\addplot[cB,line width=1.4pt,mark=square*,mark size=2pt] table[x=d,y=med]{data/bin_q1.dat};
+\addplot[cC,line width=1.4pt,mark=triangle*,mark size=2.6pt] table[x=d,y=med]{data/bin_rf1.dat};
+\legend{\ptq{},\rt{},\rro{}}
+\end{semilogxaxis}
+\end{tikzpicture}
+\caption{Median ratio between the distance on the chip and the distance from the full-precision network, for seven ranges of distance (Test-292). Above the dashed line, objects are reported farther away than the original network places them.}
+\label{fig:dist}
+\end{figure}
+
+\subsection{Scale and shape}
+More than half of what remains is an error of scale. For \rro{} the typical picture-wide offset is 4.0\pc{}, and the error without it would be 3.5\pc{}. The \emph{shape} of the scene is therefore reproduced well, and mainly its overall size fluctuates. The scale factor changes from frame to frame, so a constant correction does not help (Section~\ref{sec:negative}).
+
+\subsection{What it looks like}
+Figure~\ref{fig:examples} shows six frames. \ptq{} loses the far end of corridors, blurs thin posts and shows a fine grain. The retrained build recovers most of this; what remains is some grain at large distances.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\footnotesize]
+\node[inner sep=0,anchor=north west](p) at (0,0){\includegraphics[width=.93\linewidth]{fig/examples.jpg}};
+\foreach \i/\t in {0/picture,1/original,2/{\ptq{}},3/{\rro{}}}{\node[rotate=90,anchor=south] at ($(p.north west)!{(\i+.5)/4}!(p.south west)$){\t};}
+\end{tikzpicture}
+
+\vspace{2mm}
+\begin{tikzpicture}[font=\footnotesize]
+\node[inner sep=0](b){\includegraphics[width=6cm,height=2.6mm]{fig/bar.png}};
+\node[anchor=north west,inner xsep=0] at (b.south west){0.5\,m};\node[anchor=north east,inner xsep=0] at (b.south east){20\,m};\node[anchor=north] at (b.south){(logarithmic)};
+\end{tikzpicture}
+\caption{Frames from the recordings kept out of retraining. From top to bottom: camera picture, full-precision network, \ptq{} on the chip, \rro{} on the chip. Errors from left to right: \ptq{} 6.5, 14.6, 16.9, 11.4, 15.4, 11.8\pc{}; \rro{} 5.4, 2.7, 3.2, 5.1, 12.2, 9.2\pc{}. The frames were chosen for variety and because nobody can be recognised, not by their error.}
+\label{fig:examples}
+\end{figure}
+
+\subsection{Speed}
+Figure~\ref{fig:speed} sets accuracy against speed. All builds of the final design are divided into 15 contexts, against 10 for the very first one, and the exchange of contexts takes a good part of the time. The time per picture is 64\,ms for \ptq{}, 70\,ms for \rrz{}, \rro{} and the builds derived from them with the same bit widths, 73\,ms for \rrh{} and 80\,ms for \rrc{} and \rrw{}. In the complete device, which also runs an object detector and other software on the same chip and computer, \ptq{} delivered six to seven depth pictures per second, and a depth picture was about 0.17\,s old when used. The retrained builds have not been measured in the complete device. A person walking at 1.3\,m/s covers about 0.2\,m in 0.17\,s.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=.8\linewidth,height=6.4cm,xlabel={Frames per second (network alone)},ylabel={Typical error (\%)},xmin=11.8,xmax=16.4,ymin=4.2,ymax=10.4,grid=major]
+\addplot[only marks,mark=*,mark size=3pt,draw=white,line width=.5pt,fill=cA] coordinates {(15.5,9.5)};
+\addplot[only marks,mark=square*,mark size=2.8pt,draw=white,line width=.5pt,fill=cB] coordinates {(15.4,6.9)};
+\addplot[only marks,mark=triangle*,mark size=3.6pt,draw=white,line width=.5pt,fill=cC] coordinates {(14.1,5.6)(14.2,5.6)(14.2,5.4)(13.6,5.6)(12.5,5.3)(12.5,5.0)};
+\node[font=\footnotesize,anchor=west] at (axis cs:15.58,9.5){\ptq{}};\node[font=\footnotesize,anchor=west] at (axis cs:15.48,6.9){\rt{}};
+\node[font=\footnotesize,anchor=south] at (axis cs:12.5,5.4){\rrc{}};\node[font=\footnotesize,anchor=north] at (axis cs:12.5,4.92){\rrw{}};\node[font=\footnotesize,anchor=south east] at (axis cs:13.68,5.7){\rrh{}};
+\node[font=\footnotesize,anchor=south west] at (axis cs:14.12,5.68){\rra{}, \rrz{}};\node[font=\footnotesize,anchor=north west] at (axis cs:14.22,5.35){\rro{}};
+\end{axis}
+\end{tikzpicture}
+\caption{Accuracy and speed on the chip (Test-292). Lower right would be best. The vertical axis does not start at zero. \rot{} (14.2 frames per second, 7.2\pc{}) and the three builds calibrated with dark pictures (14.2 to 14.3 frames per second, 5.3 to 5.8\pc{}) are left out for clarity.}
+\label{fig:speed}
+\end{figure}

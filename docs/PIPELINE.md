@@ -29,7 +29,8 @@ Contents
 22. RAFT-Stereo on the Hailo-8 - 23. Fast-FoundationStereo on the Hailo-8 - 24. Walk depth videos - 25. Blur hold test - 26. Exposure cap
 27. Sideways-shift fix and smoothing - 28. Full-size matching and RAFT live button - 29. /comparison page family - 30. Newer walks with exposure cap
 31. Matcher and segmentation survey - 32. Review pages and reference labels - 33. Hailo-10H note
-34. Walk guidance videos - 35. Left-edge blind strip fix
+34. Walk guidance videos - 35. Left-edge blind strip fix - 36. Live vest on RAFT-Stereo
+37. Depth Pro 2 preparation - 38. Depth Pro 2 on the chip and live
 
 ---
 
@@ -618,3 +619,21 @@ The Fast-FoundationStereo port on the Hailo-8 failed for four reasons, none of t
 **Effect (counts).** Of 14 frames marked wrong, 11 stopped sounding. Over the five exposure-capped walks, beeping frames: walk-1-left 178 -> 163, walk-2-left 179 -> 169, walk-3-left 160 -> 160, walk-outside 125 -> 88, walk-2-outside 145 -> 117; 111 frames lost a beep and 21 gained one (sampled: door frames and railings at the edge). Four of the 15 frames that were looked at were not fixed: two where both models agree the object is about 0.35 m away, one still sounding at 0.8 m, one where RAFT says 0.57 m and Fast-FoundationStereo about 3 m.
 
 **Not tested.** Whether a real, very close object at the extreme left edge is now missed for a moment on a live walk. `/review` was rebuilt on all frames with this fix; the previous builds are not kept in the repository.
+
+## 36. Live vest on RAFT-Stereo (2026-12-18)
+
+The service now starts with RAFT-Stereo on the Hailo-8 as its depth source (`RAFT_START=1`), the 16 ms exposure cap (`EXPO_CAP=1`) and the blur gate off (`BLUR_GATE=0`), i.e. the settings of the RAFT review page (section 32): raw RAFT disparity with the same invalid limits and no temporal filter, the vest's own cue logic, the left-edge fix. Measured live: ~2.0 fps, ~0.37 s per RAFT frame, latency ~0.5 s. Differences from the review that cannot be removed on the Pi: the review judged every 2nd recorded frame at ~10 fps, the vest sees a new frame every ~0.5 s; RAFT on the chip is int8, so far-tree frames still differ from the PC float RAFT by 1-3 px median (section 28). `nav/depthfix.py` no longer falls back to stereo matching by itself: a RAFT error gives that frame no depth, the watchdog says 'Depth unreliable', RAFT is retried next frame. The RAFT button turns it off by hand (then stereo matching runs). Not verified: how the vest behaves while walking at this frame rate.
+
+## 37. Depth Pro 2 Small: preparation for the Hailo-8 (2026-12-22, not compiled yet)
+
+Apple's Depth Pro 2 (November 2026; 24M to 872M parameters; weights research / non-commercial only). For one picture the Small model is a ViT-S/16 (DINOv3) plus a DPT decoder; its separate focal-length model is not needed with a calibrated camera (`metres = (537/656) / output`). `tools/hailo_depthpro2/export_dp2s.py` writes fixed-size ONNX files (256x192, 384x288) that match Apple's model to 2e-6. `make_calib.py` makes the calibration pictures; `compile_dp2s.py` is the compile step for the x86 PC and **has not been run** (PC unreachable). Not known until it runs: whether the parser takes it, how much int8 costs, the speed on the chip. Float model on 35 frames of the 2026-12-20 walks vs RAFT (agreement, not accuracy): median ratio 1.52, middle 80% of frames 0.86 to 5.7; the maps look cleaner than RAFT's, and where they disagree it has not been measured which is right. Weights, ONNX and calibration pictures live in `models/depthpro2/` and are not in git. The original Depth Pro (1.9 GB checkpoint) was not attempted.
+
+## 38. Depth Pro 2 Small on the chip and live (2026-12-22 to 23)
+
+This replaces the "not compiled yet" state of section 37. Depth Pro 2 Small was compiled for the Hailo-8, retrained to tolerate the chip's rounding, and made the live depth source (build `dk1`, about 14 pictures/s on the chip; the dashboard button switches back to RAFT-Stereo). Full method, measurements and negative results: [the paper](../paper/depthpro2_hailo/main.pdf). Code: `nav/depthpro.py`, `tools/hailo_depthpro2/`.
+
+- Errors are measured against the full-precision model, **not against true distance**.
+- On 292 frames outside training, typical error: `p9` (not retrained) 9.5 %, `dk1` 5.3 %. On rare frames every build is still more than 50 % off.
+- Rotated builds gave nonsense in the dark until dark pictures were added to the range-setting set.
+- The staircase detector needs RAFT depth, so it is off while Depth Pro 2 is on.
+- Not yet tested on a walk.

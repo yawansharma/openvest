@@ -1,0 +1,141 @@
+\section{Rotation and retraining}
+\label{sec:rotret}
+
+\subsection{An imitation of the chip}
+\label{sec:imitation}
+A trial with the vendor's tools takes one to two hours. We therefore wrote the network a second time in PyTorch, with rounding inserted at the places where the chip rounds: weights to 8 bits per output channel; values between layers to 8 bits per tensor; values around additions, and the output, to 16 bits. The two token streams are kept apart as in Section~\ref{sec:split}. LayerNorm is written out as the compiler decomposes it, with a rounding step after the mean is removed.
+
+This imitation is \emph{not} the chip, and neither is the vendor's emulator. For \ptq{} the emulator's output differs from the chip's by 9.5\pc{} on a typical picture, which is nearly as much as the emulator differs from the full-precision network. We therefore did not try to reproduce one exact pattern of errors. Each rounding step can add random errors that are drawn anew. With a strength $\nu$, the range $[a,b]$ used for the tensor is disturbed by
+\begin{equation}
+a\leftarrow a\,(1+0.1\,\nu\,(U_1-0.3)),\qquad b\leftarrow b\,(1+0.1\,\nu\,(U_2-0.3)),
+\label{eq:rangenoise}
+\end{equation}
+and the rounded tensor becomes
+\begin{equation}
+\hat x = Q(x)\,(1+0.01\,\nu\beta N_0)+\Delta\,\nu\beta\,(0.4\,N_1+0.4\,N_2).
+\label{eq:noise}
+\end{equation}
+Here $U$ is uniform on $[0,1]$. $N_0$ and $N_1$ are standard normal numbers drawn once per picture and tensor, and $N_2$ is drawn once per picture and channel. $\beta$ is 1 with probability 0.7 and 0 otherwise, so some tensors stay clean. The errors are small: at the training strength $\nu=0.1$, the common offset has a standard deviation of 4\pc{} of one rounding step. But they are shared by all tokens of a picture, and such systematic errors do not average out on the way through the network. For the post-training weights without rotation, going from $\nu=0$ to $\nu=0.3$ raises the typical error from 13.9\pc{} to 22.6\pc{}.
+
+We score each candidate at both strengths, on the 85 Validation pictures, and combine the results as in \eqref{eq:J}.
+
+\subsection{Rotating the residual stream}
+\label{sec:rotation}
+The outliers of Section~\ref{sec:ptq} sit in a few channels. If the residual stream $x$ (a row vector per token) is multiplied by an orthogonal matrix $Q$, the energy of these channels is spread over all 384, and the largest value falls. Nothing is lost, provided that every layer that reads the stream first undoes the rotation. This is the idea behind QuaRot \cite{quarot} and SpinQuant \cite{spinquant}.
+
+Those methods were developed for language models with RMSNorm, which commutes with every rotation. LayerNorm does not: it first subtracts the mean over channels. We therefore require in addition that $Q$ keeps the all-ones vector,
+\begin{equation}
+Q^{\top}Q=I,\qquad \mathbf 1^{\top}Q=\mathbf 1^{\top}.
+\label{eq:rot}
+\end{equation}
+The mean of $xQ$ is $\tfrac1n\,xQ\mathbf 1$. From \eqref{eq:rot} it follows that $Q\mathbf 1=\mathbf 1$, so the mean is unchanged. The length of the centred vector is unchanged as well, because $Q$ is orthogonal, so the variance is the same. Hence, for a LayerNorm without gain and offset,
+\begin{equation}
+\operatorname{LN}(xQ)=\operatorname{LN}(x)\,Q .
+\label{eq:lnrot}
+\end{equation}
+A random matrix of this kind is obtained by building an orthonormal basis $B$ whose first vector is $\mathbf 1/\sqrt n$, drawing a random orthogonal matrix $R$ of size $n-1$, and setting $Q=B\,\mathrm{diag}(1,R)\,B^{\top}$.
+
+LayerNorm's learned gain $\gamma$ and offset $\delta$ act per channel and do not commute with $Q$. We move the gain into the layers that follow. For a layer with weights $W$ and bias $c$,
+\begin{equation}
+\bigl(\gamma\odot\operatorname{LN}(x)+\delta\bigr)W^{\top}+c=\operatorname{LN}(xQ)\,\bigl(W\,\mathrm{diag}(\gamma)\,Q\bigr)^{\top}+\delta W^{\top}+c .
+\label{eq:fold}
+\end{equation}
+All factors of $Q$ are absorbed in weights that exist already: patch embedding, class and register tokens, the output layers of attention and feed-forward parts, the layers after each LayerNorm, and the first convolution of each branch of the decoder. The chip performs no additional multiplication.
+
+The offset term $\delta W^{\top}$ needs care. The released $q$, $k$ and $v$ layers have no bias, and giving them one makes the compiler create 24 additional layers. We instead keep the rotated offset $(\delta/\gamma)Q$ inside LayerNorm. In block~0 some gains are almost zero, so that $\delta/\gamma$ would reach 1{,}690 next to values of about one; there we use the bias after all. \rra{} uses biases everywhere, while \rrz{} and \rro{} use this mixed form. On the chip, the two forms turned out to be equally fast.
+
+The rotated network agrees with the original to $1.1\times10^{-6}$ (median relative difference). The largest values in the residual stream fall by factors of three to six (Table~\ref{tab:ranges}). Table~\ref{tab:rot} shows the effect in the imitation. The rotation alone lowers the typical error from 13.9\pc{} to 8.6\pc{}, and at $\nu=0.3$ from 22.6\pc{} to 11.3\pc{}, without any training. Three random rotations gave typical errors between 7.8 and 10.0\pc{}, so the choice of the matrix matters somewhat; we did not learn it. Clipping ranges tightly helped little and often made the worst picture worse. A second rotation inside each attention head brought no clear gain.
+
+\begin{table}[t]
+\centering\small
+\caption{Effect of rotation, rescaling and clipping without retraining, in the imitation, on the 85 Validation pictures (\%).}
+\label{tab:rot}
+\begin{tabular}{@{}l rrr rrr@{}}
+\toprule
+ & \multicolumn{3}{c}{plain rounding ($\nu=0$)} & \multicolumn{3}{c}{random errors ($\nu=0.3$)} \\ \cmidrule(lr){2-4}\cmidrule(l){5-7}
+Weights & typical & p90 & worst & typical & p90 & worst \\ \midrule
+Original & 13.9 & 41.0 & 150.5 & 22.6 & 49.4 & 133.8 \\
+Clipping & 13.6 & 29.1 & 47.4 & 21.0 & 62.9 & 161.9 \\
+Rotation & 8.6 & 21.5 & 41.0 & 11.3 & 23.9 & 81.7 \\
+Rotation, rescaling & 7.8 & 20.9 & 35.8 & 11.9 & 28.3 & 59.8 \\
+Rotation, clipping & 9.1 & 24.7 & 57.8 & 11.5 & 29.1 & 91.5 \\
+Rotation, rescaling, clipping & 11.0 & 24.6 & 45.8 & 10.9 & 28.7 & 100.8 \\
+Rotation (also inside heads), rescaling & 8.0 & 22.5 & 50.8 & 11.0 & 28.2 & 121.5 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Retraining against random rounding}
+\label{sec:retrain}
+The teacher is the original network in full precision. The student starts from the same weights, rotated and rescaled, and computes with simulated rounding and with the random errors of \eqref{eq:rangenoise} and \eqref{eq:noise} at $\nu=0.1$. Both see the same picture. No depth labels are used.
+
+\paragraph{Loss} With teacher output $v$, student output $\hat v$ and $d=\log(\hat v+0.02)-\log(v+0.02)$, the loss is
+\begin{equation}
+\mathcal L=\frac{\sum_p w_p|d_p|}{\sum_p w_p}+\lambda\left(\bigl|\overline{d}_{\,v>0.08}\bigr|+\tfrac12\bigl|\overline{d}_{\,\mathrm{near}}\bigr|\right)+\tfrac12\sum_{k\in\{1,2,4,8\}}\overline{|\nabla d^{(k)}|} .
+\label{eq:loss}
+\end{equation}
+The weights $w=0.3+0.7\,[v>0.06]+2\,\sigma\!\left((v-0.45)/0.05\right)$ favour close objects. The second term, with $\lambda=1$ unless stated otherwise, punishes an error common to the whole picture or to its close part. The last term compares gradients of $d$ on grids with strides 1, 2, 4 and 8 and keeps edges sharp.
+
+\paragraph{Optimiser} We use AdamW \cite{adamw} without weight decay, with gradients passed straight through the rounding \cite{ste}. One learning rate for all tensors would not work here: because of \eqref{eq:temper}, the query weights in block~0 are of the order of $10^{-6}$, while those of other layers are many times larger. The step size of each tensor is therefore the global rate times the root mean square of that tensor. Decoder tensors get twice the rate. The rate rises over 200 steps and then follows a cosine down to 2\pc{} of its peak. The random errors are faded in over the first 15\pc{} of training. We score and keep a running average of the weights. Value ranges are tracked during training by a running average.
+
+\paragraph{Pictures} Each batch has 32 pictures. Augmentation consists of random zoom, mirroring, and changes of gamma, brightness, colour, contrast and noise.
+
+\paragraph{A trap} The original code treats the pictures of a batch as consecutive frames of a video and lets them exchange information. With unrelated pictures this changes the teacher's output by 8\pc{}, which is more than the error we wanted to remove. A teacher built from our own rewritten graph avoids the problem.
+
+\subsection{How far to move the weights}
+\label{sec:lr}
+Our first run used no rotation and a peak rate of $5\times10^{-4}$ (\rt{}). It more than halved the combined score in the imitation, from 81.7 to 37.0, but the network also drifted: even without any rounding, its output now differed from the original by 7.2\pc{}. The rotated network, retrained at the same rate, drifted by 8.2\pc{} and was not better than \rt{}. The rotation had already removed most of the damage, and large steps mainly added drift. At $1\times10^{-4}$ the drift is about 4\pc{} and the scores are clearly better (Table~\ref{tab:runs}).
+
+\begin{table}[t]
+\centering\small
+\caption{Retraining runs, scored in the imitation. $J$ is the combined score of \eqref{eq:J}; ``drift'' is the typical difference from the original when neither network is rounded. The last two rows add 15{,}975 public photographs, which supply half of every batch. $J$ of the last row is not comparable with the others, because more values have 16 bits.}
+\label{tab:runs}
+\begin{tabular}{@{}l l r r r l@{}}
+\toprule
+Run & Weights at start & Rate & Steps & $J$ & Drift (\%) \\ \midrule
+\rt{} & rescaled & $5\cdot10^{-4}$ & 4{,}000 & 37.0 & 7.2 \\
+\rra{} & rotated, rescaled & $1\cdot10^{-4}$ & 1{,}200 & 30.5 & -- \\
+\rrz{} & rotated, rescaled & $1\cdot10^{-4}$ & 4{,}000 & 27.6 & 3.6 \\
+\rro{} & rotated, rescaled & $1\cdot10^{-4}$ & 4{,}000 & 27.8 & 4.0 \\
+Scale term $\lambda=3$ & rotated, rescaled & $1\cdot10^{-4}$ & 4{,}000 & 28.9 & 5.3 \\
+\quad with $\nu=0.2$ in training & rotated, rescaled & $1\cdot10^{-4}$ & 4{,}000 & 27.3 & 5.1 \\
+Varied pictures & rotated, rescaled & $1\cdot10^{-4}$ & 8{,}000 & 28.4 & 4.6 \\
+Varied, wide layers (\rrw{}) & rotated, rescaled & $1\cdot10^{-4}$ & 8{,}000 & 22.8 & 4.3 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+For \rrz{} and \rro{} the best scores were reached after 2{,}000 and 3{,}000 of 4{,}000 steps. Figure~\ref{fig:curves} shows two runs with fixed logging. Most of the gain comes in the first 500 steps. After that the curves fall slowly, with jumps of two to four points between neighbouring checkpoints. The best of eight or sixteen noisy checkpoints looks better than it is. Differences of one or two points in $J$ should therefore not be read as real, and neither a stronger scale term nor the public photographs gave a gain that we would trust.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=.74\linewidth,height=6cm,xlabel={Training step},ylabel={Combined score $J$},xmin=-150,xmax=8200,ymin=18,ymax=50,ymajorgrids,scaled x ticks=false,legend style={at={(1.02,.5)},anchor=west},xticklabel style={/pgf/number format/1000 sep={,}}]
+\addplot[cA,line width=1.4pt,mark=*,mark size=1.8pt] table[x=step,y=score]{data/curve_scale3.dat};
+\addplot[cB,line width=1.4pt,mark=square*,mark size=1.8pt] table[x=step,y=score]{data/curve_varied.dat};
+\addplot[cC,line width=1.4pt,mark=triangle*,mark size=2.2pt] table[x=step,y=score]{data/curve_varied_w16.dat};
+\legend{Scale term $\lambda=3$,Varied pictures,{Varied, wide layers}}
+\end{axis}
+\end{tikzpicture}
+\caption{Score during retraining, in the imitation, on the 85 Validation pictures (lower is better). The third curve starts lower because its wide layers have 16 bits from the start.}
+\label{fig:curves}
+\end{figure}
+
+\subsection{Where 16 bits would help}
+\label{sec:wide}
+Sixteen-bit values cost speed, so we asked where they pay. In the imitation of \rrz{} we gave 16 bits to one group of values at a time, using the \emph{same} random errors with and without, for eight repeats. Figure~\ref{fig:wide} shows the reduction of $\mathrm{typical}+\frac12\mathrm{p90}$ at $\nu=0.3$. The last four layers of the network alone give 1.4 points. Adding the path of the special tokens gives 2.5 points, almost half of what 16 bits everywhere would bring. The 72 places that \ptqw{} had widened, chosen by intuition before this measurement, gave nothing at all.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[xbar,width=.62\linewidth,height=7.6cm,bar width=8pt,xmin=-.9,xmax=6.8,xlabel={Points gained (higher is better)},xmajorgrids,axis y line*=left,ytick=data,y dir=reverse,
+symbolic y coords={everything,all transformer blocks,decoder and special-token path,last 4 layers and special-token path,decoder,last 4 layers and last merge,last 4 layers,normalisation of picture tokens,special-token path,blocks 4 and 6,choice made in PTQ-16},
+yticklabel style={font=\footnotesize},enlarge y limits=.06]
+\addplot[fill=cA,draw=none,error bars/.cd,x dir=both,x explicit,error bar style={ink,line width=.7pt}] coordinates {(5.79,everything)+-(.44,0)(3.22,all transformer blocks)+-(.47,0)(2.89,decoder and special-token path)+-(.36,0)(2.52,last 4 layers and special-token path)+-(.42,0)(1.77,decoder)+-(.24,0)(1.47,last 4 layers and last merge)+-(.17,0)(1.42,last 4 layers)+-(.24,0)(.89,normalisation of picture tokens)+-(.47,0)(.87,special-token path)+-(.55,0)(.65,blocks 4 and 6)+-(.49,0)(-.10,choice made in PTQ-16)+-(.42,0)};
+\end{axis}
+\end{tikzpicture}
+\caption{Gain from giving 16 bits to one group of values in \rrz{}, in the imitation (mean and standard error over eight repeats).}
+\label{fig:wide}
+\end{figure}
+
+Following this result we built three more versions. \rrh{} is \rrz{} with 16 bits in the last four layers. \rrc{} adds the special-token path. \rrw{} was retrained from the start with these layers wide, and in the imitation it gained most: its error at $\nu=0.3$ fell from 10.4\pc{} to 6.5\pc{} when the wide layers were switched on. Section~\ref{sec:chip} shows how little of these gains arrived on the chip.

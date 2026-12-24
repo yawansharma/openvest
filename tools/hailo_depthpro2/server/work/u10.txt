@@ -1,0 +1,4 @@
+pre_quantization_optimization(matmul_correction, layers={matmul*}, correction_type=zp_comp_block)
+model_optimization_config(negative_exponent, layers={*}, rank=0)
+quantization_param([output_layer1], precision_mode=a16_w16)
+quantization_param([conv81,conv82,conv83,conv84,conv85,conv86,conv87,conv88,conv89,conv90,conv91,conv92,conv93,conv94,conv95,conv96,conv97,conv98,conv99,conv100,conv101,conv102,conv103,conv104,conv105,conv106], precision_mode=a16_w16)

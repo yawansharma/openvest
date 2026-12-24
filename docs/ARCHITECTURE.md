@@ -38,7 +38,7 @@ flowchart TD
 |---|---|---|
 | Capture | `nav/app.py` | Two cameras, rotated 180° in software; left = camera 1, right = camera 0. |
 | Rectify | `nav/depth.py` | Make left and right pictures line up row by row. |
-| Depth | `nav/depth.py` | SGBM matching, invalid-pixel rules, temporal filter. **Never edited casually:** its checksum versions the offline depth caches. |
+| Depth | `nav/depthpro.py`, `nav/depthfix.py`, `nav/depth.py` | Live depth source is Depth Pro 2 Small on the Hailo-8 (`DP2_START=1`); RAFT-Stereo can be switched back on from the dashboard; `depth.py` holds the SGBM matching, invalid-pixel rules, temporal filter. **Never edited casually:** its checksum versions the offline depth caches. |
 | Geometry | `nav/hazards.py` | Depth pixel → metres ahead, sideways, and height above the floor. Also drops pixels that have no right-image partner (see [the edge fix](EVALUATION.md#the-left-edge-blind-strip)). |
 | Floor | `nav/floor.py` | RANSAC floor plane, camera tilt and height. |
 | Obstacles | `nav/hazards.py` | Big, solid, compact blobs inside the lane become cues (kind, direction, distance, severity). |

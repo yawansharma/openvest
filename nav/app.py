@@ -13,6 +13,7 @@ from nav.hazards import Geometry, analyse_zones, analyse_cues, floor_cues, obsta
 from nav.arbiter import Arbiter, Steer, Gate
 from nav.floor import analyse_floor, fit_ground, load_mount, save_mount
 from nav.speech import Speaker
+from nav.stairs import StairDetector
 from nav.quality import BlurGate
 from nav.dashboard import PAGE
 from nav.calibpage import Calib, PAGE as CAL_PAGE
@@ -50,12 +51,13 @@ class State:
         self.surface_warn, self.t_render = False, 0.0
         self.raw_pair = None; self.pair_gap_ms = None
         self.expo = None; self.expo_cap = 0; self.expo_avail = False; self.cams = {}      # expo = last (left exposure us, left gain, right exposure us, right gain)
+        self.stairs, self.stairs_alert = {"enabled": False, "reason": "starting"}, None      # live staircase detector (nav/stairs.py): result dict + a pending spoken alert
         self.verbosity, self.cues, self.sys_lost, self.sys_deg = int(os.environ.get('SPEECH_LEVEL', 0)), [], False, False
 
 
 S = State()
 CAL = Calib()
-REC = Recorder(meta_fn=lambda: {"wedge": dict(WEDGE), "mount": S.mount, "size": list(SIZE), "thresholds": thresholds(), "depth_mode": getattr(getattr(S, "sd", None), "mode", "raw"), "raft": getattr(getattr(S, "sd", None), "raft_on", False), "stereo_fix": getattr(getattr(S, "sd", None), "fix_on", False), "smoothing": getattr(getattr(S, "sd", None), "smooth_on", False), "expo_caps_ms": EXPO_CAPS_MS, "expo_cap_available": S.expo_avail})
+REC = Recorder(meta_fn=lambda: {"wedge": dict(WEDGE), "mount": S.mount, "size": list(SIZE), "thresholds": thresholds(), "depth_mode": getattr(getattr(S, "sd", None), "mode", "raw"), "raft": getattr(getattr(S, "sd", None), "raft_on", False), "dp2": getattr(getattr(S, "sd", None), "dp2_on", False), "dp2_model": getattr(getattr(getattr(S, "sd", None), "dp2", None), "label", None), "stereo_fix": getattr(getattr(S, "sd", None), "fix_on", False), "smoothing": getattr(getattr(S, "sd", None), "smooth_on", False), "expo_caps_ms": EXPO_CAPS_MS, "expo_cap_available": S.expo_avail})
 SPEAKER = None   # created in main so pipeline + watchdog share one audio channel
 
 
@@ -300,6 +302,19 @@ def detect_loop(det, rect_box, out):
             say("Object recognition stopped", 2); emit("system", f"detector error: {e}", 2); return
 
 
+def stairs_loop(det, box):
+    """Staircase detector in its OWN thread (about 0.13 s a frame): the main loop only drops (rect, depth) into the mailbox, never waits.  The spoken alert is handed back through S.stairs_alert and said by the main loop (one thread talks to the audio helper)."""
+    ver = 0
+    while RUN:
+        item, ver = box.get(ver)
+        if item is None: continue
+        try: r = det.update(item[0], item[1])
+        except Exception as e:
+            log(f"stairs detector error: {type(e).__name__}: {e}"); S.stairs = {"enabled": False, "reason": f"error: {e}"}; return
+        r["enabled"] = True; S.stairs = r
+        if r["alert"]: S.stairs_alert = r["alert"]; emit("info", f"STAIRS: {r['alert']} (probability {r['p']:.2f}, up-probability {r['p_up']:.2f})", None, str(r))
+
+
 def render_loop(box, sd, geo):
     """Builds the evaluation video panels from the latest decision data, off the safety loop."""
     ver, last = 0, 0.0
@@ -352,7 +367,7 @@ def pipeline():
     S.geo, S.mount = geo, load_mount()
     if S.mount: geo.set(S.mount["height_m"], S.mount["pitch_deg"]); log(f"mount loaded: {S.mount}")
     else: log("camera not levelled: floor alerts OFF. Stand on a flat, clear floor and open /level")
-    det, npu_dev, rel, raft = None, None, None, None
+    det, npu_dev, rel, raft, dp2 = None, None, None, None, None
     if USE_NPU:
         try:
             from nav.detector import Detector
@@ -373,8 +388,17 @@ def pipeline():
                 from pi_raft import HailoRaft
                 raft = HailoRaft(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "models", "raft_v2"), iters=7, vd=npu_dev)
                 raft.disparity(np.zeros((448, 672, 3), np.uint8), np.zeros((448, 672, 3), np.uint8)); sd.raft = raft; log("RAFT-Stereo on the NPU ready (RAFT button available)")
+                if os.environ.get("RAFT_START", "0") == "1": sd.raft_want = True; log("RAFT-Stereo on the NPU is the depth source from start (RAFT_START=1)")
             except Exception as e:
                 log(f"RAFT on the NPU unavailable, button disabled: {e}"); raft = None
+            try:                                            # Depth Pro 2 (one camera, metric) on the same chip: the "Depth Pro 2 on Hailo" button (off until pressed)
+                from nav.depthpro import DepthPro2
+                dp2 = DepthPro2(npu_dev); dp2.inverse(np.random.default_rng(0).integers(0, 255, (SIZE[1], SIZE[0], 3), np.uint8)); sd.dp2 = dp2; log(f"Depth Pro 2 on the NPU ready ({dp2.label}; button available, experimental)")
+            except Exception as e:
+                log(f"Depth Pro 2 on the NPU unavailable, button disabled: {e}"); dp2 = None
+    if os.environ.get("DP2_START", "0") == "1":             # start on Depth Pro 2; its button's OFF goes back to what would have been on otherwise (RAFT with RAFT_START=1)
+        if dp2 is not None: sd.raft_before = sd.raft_want; sd.dp2_want = True; sd.raft_want = False; log(f"Depth Pro 2 ({dp2.label}) is the depth source from start (DP2_START=1)")
+        else: say(f"Depth Pro 2 unavailable, using {'RAFT' if sd.raft_want else 'stereo matching'}", 2)          # never a silent change of depth source
     sd.set_mode(os.environ.get("DEPTH_MODE", "raw")); S.depth_mode = sd.mode; S.sd = sd
     cams = open_cams()
     log(f"cameras up; depth min range {sd.min_depth:.2f} m")
@@ -383,6 +407,9 @@ def pipeline():
     renders = Latest()
     threads = [threading.Thread(target=capture_loop, args=(cams, frames), daemon=True), threading.Thread(target=render_loop, args=(renders, sd, geo), daemon=True)]
     if det is not None: threads.append(threading.Thread(target=detect_loop, args=(det, rects, shared), daemon=True))
+    stairs, stair_box = None, Latest()
+    try: stairs = StairDetector(sd); threads.append(threading.Thread(target=stairs_loop, args=(stairs, stair_box), daemon=True)); log("staircase detector ready")
+    except Exception as e: log(f"staircase detector disabled: {e}"); S.stairs = {"enabled": False, "reason": str(e)}
     for t in threads: t.start()
     n, t0, ver, thr, was_bad = 0, time.time(), 0, thresholds(), False
     last_cues_ev = 0
@@ -401,6 +428,9 @@ def pipeline():
             t = time.perf_counter(); proj = geo.project(depth); zones = analyse_zones(depth, geo, proj); T["zones"] = (time.perf_counter() - t) * 1000
             S.depth = depth
             frame_i += 1
+            if stairs is not None:                            # the staircase model was trained on RAFT depth, so it only runs when RAFT is the depth source
+                if sd.raft_on and S.cam_bad < 2: stair_box.put((rect, depth))
+                else: S.stairs = {"enabled": False, "reason": "camera covered" if sd.raft_on else "needs RAFT depth (RAFT is off)"}; stairs.reset()
             if S.level_req:                                   # self-levelling requested from the web UI
                 S.level_req = False
                 m = fit_ground(depth, sd)
@@ -440,10 +470,11 @@ def pipeline():
             audio, speech, S.cues = arb.update(gate.filter(raw) + steer.decide(raw), time.time(), S.verbosity)
             if not QUIET and not S.mute: SPEAKER.set_cues(audio)      # spatial hazard sounds (guide ch.9)
             for pri, text, key in speech: say(text, pri, key, ctx="sparse hazard speech (level 1)")
+            if S.stairs_alert: a, S.stairs_alert = S.stairs_alert, None; say(a, 2, "stairs", ctx="staircase detector (nav/stairs.py)")
             if REC.state == "recording":                                  # cheap: queue put only; encoding/disk happen in the writer thread
                 REC.add(lf, rf, ts, {"raw": raw, "audio": audio, "speech": speech, "cues": S.cues, "zones": {k: jf(v) for k, v in zones.items()},
                                      "floor": ({k: jf(v) for k, v in floor.items()} if floor else None), "fps": round(S.fps, 1), "cam_bad": S.cam_bad,
-                                     "valid": round(S.valid_frac, 2), "stereo_fix": sd.fix_on, "smoothing": sd.smooth_on, "raft": sd.raft_on, "raft_available": sd.raft is not None, "raft_error": sd.raft_error, "raft_ms": round(sd.raft_ms), "shift_px": round(sd.shift_px, 1), "neg_frac": round(sd.neg_frac, 2), "pair_gap_ms": (None if S.pair_gap_ms is None else round(S.pair_gap_ms, 1)), "exp_us": (S.expo[0], S.expo[2]) if S.expo else None, "gain": ([round(S.expo[1], 2), round(S.expo[3], 2)] if S.expo and S.expo[1] else None), "expo_cap_ms": expo_cap_ms(), "wedge": dict(WEDGE), "levelled": bool(S.mount), "mute": S.mute or QUIET,
+                                     "stairs": S.stairs, "valid": round(S.valid_frac, 2), "stereo_fix": sd.fix_on, "smoothing": sd.smooth_on, "raft": sd.raft_on, "raft_available": sd.raft is not None, "raft_error": sd.raft_error, "raft_ms": round(sd.raft_ms), "dp2": sd.dp2_on, "dp2_available": sd.dp2 is not None, "dp2_error": sd.dp2_error, "dp2_ms": round(sd.dp2_ms), "dp2_model": sd.dp2.label if sd.dp2 else None, "shift_px": round(sd.shift_px, 1), "neg_frac": round(sd.neg_frac, 2), "pair_gap_ms": (None if S.pair_gap_ms is None else round(S.pair_gap_ms, 1)), "exp_us": (S.expo[0], S.expo[2]) if S.expo else None, "gain": ([round(S.expo[1], 2), round(S.expo[3], 2)] if S.expo and S.expo[1] else None), "expo_cap_ms": expo_cap_ms(), "wedge": dict(WEDGE), "levelled": bool(S.mount), "mute": S.mute or QUIET,
                                      "headline": headline(S.cues, floor, S.vision)["text"]})
             T["policy"] = (time.perf_counter() - t) * 1000
             S.last_ok = time.time(); n += 1; S.latency_ms = (S.last_ok - ts) * 1000
@@ -455,17 +486,18 @@ def pipeline():
             with S.lock:
                 S.timing = {k: round(v, 1) for k, v in T.items()}
                 S.status = {
-                    "fps": round(S.fps, 1), "latency_ms": round(S.latency_ms, 0), "vision": vis, "valid_frac": round(S.valid_frac, 2),
+                    "stairs": S.stairs, "fps": round(S.fps, 1), "latency_ms": round(S.latency_ms, 0), "vision": vis, "valid_frac": round(S.valid_frac, 2),
                     "temp_c": S.temp, "npu": S.npu_ok, "mute": S.mute or QUIET, "mount": S.mount, "timing_ms": S.timing, "thr": thresholds(),
                     "zones": {k: jf(v) for k, v in zones.items()}, "zones_raw": {k: jf(v) for k, v in zones.items()},
                     "floor": ({k: jf(v) for k, v in floor.items()} if floor else "not levelled"),
                     "objects": [{k: jf(v) for k, v in o.items() if k != "box"} for o in objects],
                     "headline": headline(S.cues, floor, vis), "cues": S.cues, "verbosity": S.verbosity,
-                    "depth_mode": sd.mode, "stereo_fix": sd.fix_on, "smoothing": sd.smooth_on, "raft": sd.raft_on, "raft_available": sd.raft is not None, "raft_error": sd.raft_error, "raft_ms": round(sd.raft_ms), "shift_px": round(sd.shift_px, 1), "neg_frac": round(sd.neg_frac, 2), "fix_error": sd.fix_error, "smooth_available": sd.has_wls, "pair_gap_ms": (None if S.pair_gap_ms is None else round(S.pair_gap_ms, 1)), "expo_cap": S.expo_cap, "expo_avail": S.expo_avail, "expo_cap_ms": expo_cap_ms(), "expo_caps_ms": EXPO_CAPS_MS, "exp_ms": (round(S.expo[0] / 1000, 1) if S.expo and S.expo[0] else None), "gain": (round(S.expo[1], 1) if S.expo and S.expo[1] else None), "neural_check_removed": S.ng_cut, "fusion_available": sd.relnet is not None, "fusion_error": sd.fusion_error,
+                    "depth_mode": sd.mode, "stereo_fix": sd.fix_on, "smoothing": sd.smooth_on, "raft": sd.raft_on, "raft_available": sd.raft is not None, "raft_error": sd.raft_error, "raft_ms": round(sd.raft_ms), "dp2": sd.dp2_on, "dp2_available": sd.dp2 is not None, "dp2_error": sd.dp2_error, "dp2_ms": round(sd.dp2_ms), "dp2_model": sd.dp2.label if sd.dp2 else None, "shift_px": round(sd.shift_px, 1), "neg_frac": round(sd.neg_frac, 2), "fix_error": sd.fix_error, "smooth_available": sd.has_wls, "pair_gap_ms": (None if S.pair_gap_ms is None else round(S.pair_gap_ms, 1)), "expo_cap": S.expo_cap, "expo_avail": S.expo_avail, "expo_cap_ms": expo_cap_ms(), "expo_caps_ms": EXPO_CAPS_MS, "exp_ms": (round(S.expo[0] / 1000, 1) if S.expo and S.expo[0] else None), "gain": (round(S.expo[1], 1) if S.expo and S.expo[1] else None), "neural_check_removed": S.ng_cut, "fusion_available": sd.relnet is not None, "fusion_error": sd.fusion_error,
                     "fusion": ({k: round(float(v), 2) if not isinstance(v, bool) else v for k, v in sd.fusion.items()} if sd.fusion else None)}
     finally:
         RUN = False; time.sleep(0.3)
         for c in cams.values(): c.stop()
+        if dp2: dp2.close()
         if raft: raft.close()
         if rel: rel.close()
         if det: det.close()
@@ -597,8 +629,17 @@ class H(BaseHTTPRequestHandler):
                 sdx.raft_error = None
                 if on and sdx.raft is None:
                     emit("info", "RAFT on Hailo UNAVAILABLE (not loaded), staying on stereo matching"); return self._send(409, "text/plain", b"RAFT not loaded")
-                if on: sdx.fix_want = sdx.smooth_want = False; sdx.want = "raw"      # one depth source at a time
+                if on: sdx.fix_want = sdx.smooth_want = False; sdx.want = "raw"; sdx.raft_want = True; sdx.dp2_want = False      # one depth source at a time (new one on before the old one off: no frame of plain stereo in between)
                 sdx.raft_want = on; emit("info", f"RAFT on Hailo requested: {'ON (about 3 frames per second)' if on else 'OFF'}"); self._send(200, "text/plain", b"ok")
+            elif path == "/dp2":
+                sdx = getattr(S, "sd", None); on = q.endswith("on=1")
+                if sdx is None: return self._send(503, "text/plain", b"not ready")
+                sdx.dp2_error = None
+                if on and sdx.dp2 is None:
+                    emit("info", "Depth Pro 2 on Hailo UNAVAILABLE (not loaded), depth source unchanged"); return self._send(409, "text/plain", b"Depth Pro 2 not loaded")
+                if on and not sdx.dp2_want: sdx.raft_before = sdx.raft_want; sdx.fix_want = sdx.smooth_want = False; sdx.want = "raw"; sdx.dp2_want = True; sdx.raft_want = False      # one depth source at a time
+                elif not on and sdx.dp2_want: sdx.raft_want = getattr(sdx, "raft_before", False); sdx.dp2_want = False                    # OFF = back to what was on before
+                emit("info", "Depth Pro 2 on Hailo requested: " + ("ON" if on else f"OFF, back to {'RAFT' if sdx.raft_want else 'stereo matching'}")); self._send(200, "text/plain", b"ok")
             elif path == "/expocap":
                 lv = 1 if q.endswith("level=1") else 2 if (q.endswith("level=2") or q.endswith("on=1")) else 0
                 if not S.expo_avail: emit("info", "exposure cap UNAVAILABLE (tuning file not loaded)"); return self._send(409, "text/plain", b"exposure cap unavailable")

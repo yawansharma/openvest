@@ -1,0 +1,64 @@
+\section{Hardware, network, data and error measures}
+\label{sec:setup}
+
+\subsection{The device}
+The wearable carries a Raspberry~Pi~5 with 2\,GB of memory, two Sony IMX219 cameras mounted 60\,mm apart, and a Hailo-8 accelerator connected over PCI Express, with version 4.23.0 of the vendor's driver, firmware and runtime. Only the left camera is used by the network described here. The accelerator is shared: an object detector also uses it, and only one depth network runs at a time.
+
+The Hailo-8 is a dataflow processor. A network is spread over many small compute and memory units, and data stream from layer to layer. A network that is too large to fit at once is split into parts, called \emph{contexts}, that are loaded one after the other for every picture. Values between layers are 8-bit integers by default. For a subset of layer types, 16-bit values can be requested, at the cost of speed and space. Weights have 8 bits here, except in the few layers for which we request 16 bits for both values and weights. The programmer does not write the integer arithmetic. The vendor's Dataflow Compiler (version 3.34) \cite{dfc} takes a network in ONNX form, converts it to integers using calibration pictures, and compiles the result to a binary for the chip. The vendor also provides an emulator that runs the converted network on a workstation.
+
+\subsection{The network}
+Depth Pro~2 Small consists of a ViT-S/16 encoder with DINOv3 weights, 12 transformer blocks, 6 attention heads and 384 channels, followed by a DPT-style decoder and a small head. For one picture of $256\times192$ pixels the encoder sees $16\times12=192$ picture tokens plus five special tokens: one class token and four registers. We number the blocks from 0 to 11. Blocks 5, 7, 9 and 11 are used by the original network to exchange information between video frames; for a single picture they attend within that picture and leave the five special tokens unchanged. Features leave the encoder after blocks 2, 5, 8 and 11. The encoder and decoder together have 24.3 million trainable numbers (21.58 million and 2.72 million).
+
+The network predicts inverse depth $v$, normalised by the focal length. With the focal length $f$ in pixels of the network input and its width $w$ in pixels, the depth in metres is
+\begin{equation}
+z=\frac{f}{w\,v}=\frac{537/656}{v}
+\label{eq:metres}
+\end{equation}
+for our calibrated camera, whose focal length is 537 pixels at a picture width of 656. The original release also contains a network that estimates the focal length. We leave it out because our camera is calibrated.
+
+\subsection{Pictures}
+\label{sec:data}
+All pictures are left-camera frames, rectified, from walks recorded with the device in and around large buildings, by day and by night: 55 recordings with 13{,}564 frames. Table~\ref{tab:data} lists the sets. The five \emph{held-apart} recordings are excluded as a whole from training. Within the other recordings, every second frame was considered for training, and no frame within 40 frames of one of the 48 test pictures was used.
+
+\begin{table}[t]
+\centering\small
+\caption{Picture sets. No depth labels are used anywhere; the original network supplies the target.}
+\label{tab:data}
+\begin{tabularx}{\linewidth}{@{}l r X@{}}
+\toprule
+Name & Pictures & Use \\ \midrule
+Calibration & 64 or 256 & Range estimation and bias correction in the vendor's tool; for three builds 32 of the 256 were darkened (Section~\ref{sec:cause}) \\
+Quick check & 8 & First look at a recipe in the emulator; also used for calibration, so optimistic \\
+Test-48 & 48 & Emulator and chip comparison of all recipes; from recordings that also supplied training frames, but at least 40 frames away from them \\
+Training & 2{,}250 & Retraining \\
+Validation & 85 & Checkpoint choice and all imitation scores; from the five held-apart recordings \\
+Test-292 & 292 & Larger chip test; from the five held-apart recordings \\
+Dark & 94 & Real frames with mean brightness below 30 of 255, from 13 recordings \\
+Scan & 4{,}522 & Every third frame of all recordings, including those used for retraining; only for counting rare failures \\
+Public photos & 15{,}975 & Optional additional training pictures from COCO \cite{coco} and Places \cite{places}, without labels \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Two limits of this design should be stated at once. First, Validation and Test-292 come from the same five recordings, so the choice of the best checkpoint has seen similar pictures, though not used them to fit weights. The comparison between post-training and retrained builds is large compared with any plausible effect of this kind; small differences between retrained builds are not. Second, the 256 calibration pictures were spaced evenly over \emph{all} recordings, so about 53 frames apart, and include frames from the recordings that supply the test pictures. Calibration sets ranges and corrects mean errors, so its influence is limited, and it is the same for all builds that we compare, except for the three with darkened calibration pictures.
+
+\subsection{Error measures}
+\label{sec:measures}
+Let $v$ be the inverse depth from the original network and $\hat v$ that from the converted one, and let $\Omega=\{p: v_p>0.08\}$ be the pixels closer than about 10\,m. The error of one picture is the median relative difference
+\begin{equation}
+e=\operatorname*{median}_{p\in\Omega}\frac{|\hat v_p-v_p|}{v_p}.
+\label{eq:err}
+\end{equation}
+Over a set of pictures we report the \emph{typical} error (median of $e$), the error exceeded by one picture in ten (\emph{p90}), and the \emph{worst} picture. We also split the error into a part that is common to the whole picture and a rest. The \emph{scale offset} is $s=\operatorname{median}_{\Omega}(\hat v/v)-1$. The \emph{shape error} is the error that would remain if each picture were divided by its own factor $1+s$. The shape error is not achievable in practice without knowing the factor; it only tells us where the error sits.
+
+Close objects matter most for the application. For pixels that the original network places within 1.5\,m, we report the median of $v/\hat v$, which is above one if the converted network places them too far away, and the share of such pixels that are placed more than a quarter too far.
+
+For the search among training variants we use one combined number, computed with the imitation of Section~\ref{sec:retrain}:
+\begin{equation}
+J=\sum_{\nu\in\{0,\,0.3\}}\bigl(\mathrm{typical}_\nu+\tfrac12\,\mathrm{p90}_\nu\bigr),
+\label{eq:J}
+\end{equation}
+where $\nu$ is the strength of the added random errors. Lower is better.
+
+\subsection{Names of the builds}
+Eight builds were tested on the chip and are discussed throughout. \ptq{} is our best post-training recipe. \ptqw{} is the same with 16-bit values around multiplications. \rt{} is retrained without rotation. \rra{}, \rrz{} and \rro{} are rotated and then retrained; \rra{} differs in where an offset is stored (Section~\ref{sec:rotation}), and \rrz{} and \rro{} differ only in the random seed of the rotation. \rrh{} and \rrc{} are \rrz{} with more 16-bit layers. Table~\ref{tab:map} in the appendix gives the exact settings.

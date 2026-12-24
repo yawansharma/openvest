@@ -1,0 +1,143 @@
+\section{Post-training quantisation}
+\label{sec:ptq}
+
+\subsection{How the numbers are rounded}
+A tensor $x$ with smallest value $a$ and largest value $b$ is stored with $B$ bits as
+\begin{equation}
+Q(x)=\Delta\cdot\operatorname{clip}\!\Bigl(\bigl\lfloor x/\Delta\bigr\rceil,\,-z,\,2^{B}-1-z\Bigr),\qquad \Delta=\frac{b-a}{2^{B}-1},\quad z=\Bigl\lfloor -a/\Delta\Bigr\rceil .
+\label{eq:quant}
+\end{equation}
+Weights have one step $\Delta$ per output channel. Values between layers have \emph{one step for the whole tensor}. This is the fact on which everything in this section turns. A single large value anywhere in a tensor makes the step coarse for all other values in it.
+
+\subsection{Which roundings hurt}
+Conversion takes about an hour, so we wrote a crude simulation in ONNX Runtime that rounds weights per channel and activations per tensor and takes minutes. It was used for diagnosis, not for scores. Three observations shaped the rest of the work.
+
+\begin{itemize}
+\item \textbf{Weights are not the problem.} Rounding all weights to 8 bits, and nothing else, gives an error of 0.9\pc{}. Methods that improve weight rounding, such as GPTQ, AWQ or adaptive rounding, can therefore gain very little here.
+\item \textbf{Additions are.} The transformer's running sum, the residual stream, passes through two additions per block. Rounding the output of a single addition in block~7 to 8 bits was enough to give an error of 584\pc{}.
+\item \textbf{The cause is a handful of numbers.} In the residual stream, two of the five special tokens reach magnitudes of about 1{,}200 and 760 in a few channels, always the same ones, while the picture tokens stay below 71 up to block~9 (Table~\ref{tab:ranges} and Figure~\ref{fig:outliers}). With one step for the tensor, the picture is left with a small fraction of the 256 available levels.
+\end{itemize}
+
+These outliers are not noise that can be cut off. Capping the residual stream at 200 changes the output of the \emph{full-precision} network by 24\pc{}. This agrees with the reading of registers as working memory \cite{registers,massive}: the values are large because the network uses them.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{semilogyaxis}[width=.78\linewidth,height=6.2cm,xlabel={Transformer block},ylabel={Largest absolute value},xtick={0,...,11},xmin=-.3,xmax=11.3,ymin=3,ymax=2500,ymajorgrids,legend style={at={(1.01,.5)},anchor=west}]
+\addplot[cA,line width=1.4pt,mark=*,mark size=2pt] table[x=b,y=prefix]{data/ranges.dat};
+\addplot[cB,line width=1.4pt,mark=square*,mark size=2pt] table[x=b,y=patch]{data/ranges.dat};
+\addplot[cA,line width=1.2pt,densely dashed,mark=o,mark options={solid},mark size=2pt] table[x=b,y=rprefix]{data/ranges.dat};
+\addplot[cB,line width=1.2pt,densely dashed,mark=square,mark options={solid},mark size=2pt] table[x=b,y=rpatch]{data/ranges.dat};
+\legend{Special tokens,Picture tokens,{Special, rotated},{Picture, rotated}}
+\end{semilogyaxis}
+\end{tikzpicture}
+\caption{Largest value in the residual stream after each block (12 test pictures, logarithmic axis). In one tensor, the special tokens set the 8-bit step for the picture tokens. The rotation of Section~\ref{sec:rotation} lowers both curves by a factor of about three to six.}
+\label{fig:outliers}
+\end{figure}
+
+\subsection{A stream of their own for the special tokens}
+\label{sec:split}
+If two groups of values need different scales, they should be in different tensors. We split the residual stream into two (Figure~\ref{fig:split}): $p$ for the five special tokens and $t$ for the 192 picture tokens. A transformer block then reads
+\begin{align}
+y &= \bigl[\mathrm{LN}_1(p)\,;\,\mathrm{LN}_1(t)\bigr], & o &= \mathrm{Att}(y),\nonumber\\
+t' &= t+P\,o_{\mathrm{pic}}, & t'' &= t'+\mathrm{MLP}\bigl(\mathrm{LN}_2(t')\bigr),\label{eq:split}\\
+p' &= p+P\,o_{\mathrm{spec}}, & p'' &= p'+\mathrm{MLP}\bigl(\mathrm{LN}_2(p')\bigr).\nonumber
+\end{align}
+The streams are joined only after LayerNorm, whose output is bounded, and only for attention. In blocks 5, 7, 9 and 11 the second line for $p$ disappears, which also saves some work. The function is the same as before; the measured difference is 0.0001\pc{}, which is floating-point noise. In the crude simulation the change alone lowered the error from 35\pc{} to 23\pc{}, and to 15\pc{} together with 16-bit additions.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\footnotesize,op/.style={draw=mut,rounded corners=2pt,minimum height=.62cm,minimum width=1.25cm,align=center,inner sep=3pt},add/.style={draw=mut,circle,inner sep=1.2pt},ar/.style={-{Stealth[length=1.8mm]},line width=.8pt}]
+\begin{scope}
+\node(x) at (0,0){}; \draw[ar,ink](0,0)--(0,-6.3); \node[above,align=center] at (0,0){one tensor\\$197\times384$};
+\node[op](n1) at (1.7,-1){LN}; \node[op](at) at (1.7,-2.0){attention}; \node[add,fill=white](a1) at (0,-2.9){+};
+\node[op](n2) at (1.7,-3.9){LN}; \node[op](ml) at (1.7,-4.9){MLP}; \node[add,fill=white](a2) at (0,-5.7){+};
+\draw[ar](0,-.6)-|(n1);\draw[ar](n1)--(at);\draw[ar](at)|-(a1);\draw[ar](0,-3.4)-|(n2);\draw[ar](n2)--(ml);\draw[ar](ml)|-(a2);
+\node[align=center,text=mut] at (.9,-6.7){(a) original};
+\end{scope}
+\begin{scope}[xshift=6.6cm]
+\draw[ar,cA](-1.2,0)--(-1.2,-6.3); \draw[ar,cB](4.6,0)--(4.6,-6.3);
+\node[above,align=center] at (-1.2,0){special tokens\\$5\times384$}; \node[above,align=center] at (4.6,0){picture tokens\\$192\times384$};
+\node[op](p1) at (.4,-1){LN}; \node[op](t1) at (3.0,-1){LN}; \node[op,minimum width=3.2cm](at) at (1.7,-2.0){join, attention, separate};
+\node[add,fill=white](a1) at (-1.2,-2.9){+}; \node[add,fill=white](b1) at (4.6,-2.9){+};
+\node[op](p2) at (.4,-3.9){LN}; \node[op](pm) at (.4,-4.9){MLP}; \node[op](t2) at (3.0,-3.9){LN}; \node[op](tm) at (3.0,-4.9){MLP};
+\node[add,fill=white](a2) at (-1.2,-5.7){+}; \node[add,fill=white](b2) at (4.6,-5.7){+};
+\draw[ar,cA](-1.2,-.6)-|(p1);\draw[ar,cB](4.6,-.6)-|(t1);\draw[ar,cA](p1)--(p1|-at.north);\draw[ar,cB](t1)--(t1|-at.north);
+\draw[ar,cA](.4,-2.33)|-(a1);\draw[ar,cB](3.0,-2.33)|-(b1);
+\draw[ar,cA](-1.2,-3.4)-|(p2);\draw[ar,cA](p2)--(pm);\draw[ar,cA](pm)|-(a2);\draw[ar,cB](4.6,-3.4)-|(t2);\draw[ar,cB](t2)--(tm);\draw[ar,cB](tm)|-(b2);
+\node[align=center,text=mut] at (1.7,-6.7){(b) two streams, same function};
+\end{scope}
+\end{tikzpicture}
+\caption{Keeping the class and register tokens in a separate stream. The same weights are used in both branches. Each stream has its own rounding step, and the two are joined only after LayerNorm.}
+\label{fig:split}
+\end{figure}
+
+\subsection{Rescaling channels}
+\label{sec:smooth}
+SmoothQuant \cite{smoothquant} divides each channel of an activation by a factor and multiplies the corresponding weights by the same factor. We applied the idea to every place in the block where it is exact: from LayerNorm into the $q$, $k$, $v$ layers and into the first feed-forward layer, from $v$ through attention into the output projection, and between $q$ and $k$. For channel $j$ with largest activation $a_j$ and largest weight $w_j$ the factor is
+\begin{equation}
+s_j=\frac{a_j^{\,\alpha}}{w_j^{\,1-\alpha}},\qquad \alpha=\tfrac12,
+\label{eq:smooth}
+\end{equation}
+normalised to a geometric mean of one. Channels of $q$ and $k$ that are paired by the rotary embedding must share a factor, otherwise \eqref{eq:rope} is no longer exact.
+
+\subsection{Search over recipes}
+\label{sec:recipes}
+The vendor's tool offers many options per layer. Tables~\ref{tab:rec8} and \ref{tab:rec48} give the main steps. The base recipe contains two settings that we took from the vendor's own transformer recipes (a zero-point correction for matrix products and a range setting for the softmax input), 16-bit values for all additions, and a 16-bit output.
+
+\begin{table}[t]
+\centering\small
+\caption{Recipes on the 8 quick-check pictures in the vendor's emulator. These pictures were also used for calibration.}
+\label{tab:rec8}
+\begin{tabular}{@{}l rr@{}}
+\toprule
+Recipe & Typical (\%) & Worst (\%) \\ \midrule
+Default settings & 45 & 105--158 \\
++ transformer settings from the vendor's zoo & 36 & 61 \\
+Six further option changes & 34--36 & 44--61 \\
++ fine-tuning by the vendor's tool & 26 & 60 \\
++ 16-bit additions & 17 & 36 \\
++ 16-bit additions and channel rescaling & 18.5 & 48 \\
+Separate stream for special tokens, 16-bit additions & 10 & 75 \\
+\quad the same, more 16-bit layers & 12 & 44 \\
+\quad the same, channel rescaling & 12 & 21 \\
+\quad the same, 256 instead of 64 calibration pictures & 9 & 20 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\centering\small
+\caption{Recipes on Test-48 in the vendor's emulator. ``Close'' columns: pixels within 1.5\,m, median factor by which they are placed too far, and share placed more than a quarter too far. Indented rows change the recipe above them. $^{*}$Bias correction was switched off in this run,.}
+\label{tab:rec48}
+\begin{tabular}{@{}l rrr rr@{}}
+\toprule
+Recipe & Typical & p90 & Worst & \multicolumn{2}{c}{Close} \\ \cmidrule(l){5-6}
+ & (\%) & (\%) & (\%) & factor & share (\%) \\ \midrule
+One stream, 16-bit additions & 20.3 & 43.9 & 68.9 & -- & -- \\
+Separate stream & 15.1 & 32.2 & 47.6 & -- & -- \\
+\quad 256 calibration pictures & 13.6 & 33.5 & 55.9 & 1.52 & 64 \\
+\quad 256 pictures, more 16-bit layers & 11.1 & 25.6 & 59.3 & 1.44 & 64 \\
+\quad rescaling & 14.3 & 34.1 & 61.9 & -- & -- \\
+\quad rescaling, vendor fine-tuning$^{*}$ & 15.4 & 31.0 & 47.1 & 1.38 & 64 \\
+\quad rescaling, 24 layers in 16 bits & 12.7 & 32.7 & 74.5 & -- & -- \\
+\quad stronger rescaling ($\alpha=0.8$) & 13.4 & 31.7 & 45.0 & 1.26 & 50 \\ \midrule
+Separate stream, rescaling, 256 pictures (\ptq{}) & 11.9 & 27.8 & 44.5 & 1.37 & -- \\
+\quad 16-bit products (\ptqw{}) & 9.7 & 26.3 & 45.1 & 1.21 & 49 \\
+\quad vendor softmax statistics & 11.7 & 25.9 & 54.0 & 1.25 & 50 \\
+\quad both, and 16-bit normalisation layers & 10.9 & 25.3 & 42.7 & 1.28 & 56 \\
+\quad without bias correction & 15.0 & 35.9 & 62.9 & 1.42 & 68 \\
+\quad vendor token equalisation & 41.0 & 66.4 & 203.5 & 1.62 & 72 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Four remarks help to read the tables.
+\begin{itemize}
+\item Several early recipes gave \emph{exactly} the same error of 35.8\pc{}. When one mechanism dominates, changes elsewhere are invisible. Only after the outlier problem was reduced did other settings begin to matter.
+\item The worst picture behaves differently from the typical one. A recipe that improved the median often made some picture much worse.
+\item Fine-tuning inside the vendor's tool improved the 8 quick-check pictures early on, but did not help on unseen pictures once the special tokens had their own stream (15.4\pc{} against 14.3\pc{} for the same recipe without it).
+\item The quick-check set and Test-48 disagree about the order of recipes. Eight pictures that were also used for calibration are enough to detect a broken conversion, and not more.
+\end{itemize}
+
+The recipe called \ptq{} was the first to be tested on the real chip. It ran at 15.6 frames per second in 15 contexts, with a typical error of 10.7\pc{}. One picture in ten was worse than 32.9\pc{}, and close objects were placed 1.52 times too far away. For an obstacle warning device this last number is the most serious: something at one metre would typically be reported at about one and a half.

@@ -1,0 +1,73 @@
+\section{Making the network acceptable to the compiler}
+\label{sec:graph}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\footnotesize,box/.style={draw=mut,rounded corners=2pt,align=center,minimum height=1.05cm,text width=2.35cm,inner sep=3pt},hl/.style={box,draw=cA,line width=.9pt},ar/.style={-{Stealth[length=2mm]},mut}]
+\node[box](a){Released weights\\(PyTorch)};
+\node[hl,right=.55cm of a](b){Exact rewrites\\(Sec.~\ref{sec:graph})};
+\node[hl,right=.55cm of b](c){Rotate, rescale\\(Sec.~\ref{sec:rotation}, \ref{sec:ptq})};
+\node[hl,right=.55cm of c](d){Retrain against\\random rounding\\(Sec.~\ref{sec:retrain})};
+\node[box,below=1.0cm of d](e){ONNX file,\\vendor parser};
+\node[box,left=.55cm of e](f){Integer conversion\\60--105 min};
+\node[box,left=.55cm of f](g){Compilation\\43--54 min};
+\node[hl,left=.55cm of g](h){Test on the\\real chip\\(Sec.~\ref{sec:chip})};
+\draw[ar](a)--(b);\draw[ar](b)--(c);\draw[ar](c)--(d);\draw[ar](d)--(e);\draw[ar](e)--(f);\draw[ar](f)--(g);\draw[ar](g)--(h);
+\node[below=.12cm of f,font=\scriptsize,text=mut,align=center]{emulator check};
+\node[below=.12cm of b,font=\scriptsize,text=mut,align=center]{same output as original?};
+\end{tikzpicture}
+\caption{The port as a pipeline. Blue boxes are the steps developed in this work; the others are the vendor's tools. One full pass takes roughly two to three hours after training, which is why a cheaper imitation of the chip was needed for choosing between variants.}
+\label{fig:pipeline}
+\end{figure}
+
+Figure~\ref{fig:pipeline} shows the complete path. This section covers the first step: a graph that the compiler accepts and that still computes the original function. After every rewrite we compared the output with the original network on real pictures. This habit caught several mistakes that would otherwise have been blamed on rounding. In one intermediate version the output was 7\pc{} off because we had missed that four of the blocks leave the special tokens unchanged.
+
+\subsection{Attention without a gather step}
+The released code computes queries, keys and values with one linear layer and then selects the three parts from a tensor with an extra dimension. The compiler rejected the selection. We split the layer into three separate linear layers by cutting its weight matrix into three blocks of rows. The attention scale $1/\sqrt{d}$, with $d=64$ values per head, is multiplied into the query weights. The LayerScale factors \cite{cait}, which multiply the output of each attention and feed-forward part, are multiplied into the weights of the preceding layer.
+
+\subsection{Rotary position embedding as constants}
+DINOv3 encodes position by rotating pairs of channels of $q$ and $k$ by angles that depend on the token's place in the picture \cite{rope}:
+\begin{equation}
+\operatorname{rope}(x)=x\odot C+(xT)\odot S .
+\label{eq:rope}
+\end{equation}
+Here $C$ and $S$ hold cosines and sines, and $T$ is a signed permutation that swaps the two channels of a pair. The released code builds $C$ and $S$ at run time, skips the special tokens by slicing, and relies on automatic broadcasting over heads. For a fixed picture size all of this is constant. We store $C$ and $S$ as full tables of size $197\times384$, set $C=1$ and $S=0$ in the rows of the five special tokens so that no slicing is needed, and express $T$ as a fixed linear layer. The parser accepted this form after one further change, the renaming of a layer whose name collided with an internal one.
+
+\subsection{Fixed size and removed parts}
+We fixed the input to one picture of $256\times192$ pixels. Exports at $384\times288$, $512\times384$ and $640\times480$ also exist, but we did not take them further: the number of tokens, and with it the size of the attention matrices, grows quickly, and the smallest size already needs ten or more contexts. The focal-length network and the exchange between video frames are left out. With one frame, the blocks for that exchange simply attend within the frame, as in the original code.
+
+\subsection{An attention input of 2.2 million}
+\label{sec:temper}
+The first converted model was wrong from the first block on. Measured over test pictures, the largest softmax input in block~0 is $2.2\times10^{6}$, while in blocks 1 to 11 it lies between 16 and 241 (Table~\ref{tab:ranges}). With 8 bits, one step in block~0 would be worth thousands of units, whereas softmax reacts to differences of one unit. We divide the query weights of block~0 by $\tau=4{,}000$:
+\begin{equation}
+\operatorname{softmax}\!\left(\frac{qk^{\top}}{\sqrt d}\right)\;\longrightarrow\;\operatorname{softmax}\!\left(\frac{qk^{\top}}{\tau\sqrt d}\right).
+\label{eq:temper}
+\end{equation}
+This is the only rewrite that changes the function. It works because attention in this block is almost a hard choice: differences between inputs are so large that a softmax at one four-thousandth of the strength still selects nearly the same tokens. The output of the full-precision network moves by 0.11\pc{} on a typical picture and 0.53\pc{} on the worst. We did not find this effect described for DINOv3 elsewhere; it may be specific to these weights, and we recommend measuring the softmax inputs of every block before any conversion.
+
+\subsection{Result}
+With these changes the network parsed, converted and compiled into ten contexts. On the chip it ran at 23.8 frames per second. In the vendor's emulator, however, its typical error on the quick-check pictures was 45\pc{}, and the worst picture was more than 100\pc{} off. The emulator run in full precision matched our reference, so the graph was right and the whole error came from rounding.
+
+\begin{table}[t]
+\centering\small
+\caption{Largest absolute values in each transformer block over 12 test pictures: input of the softmax, and residual stream after the block, for the five special tokens and for the 192 picture tokens, before and after the rotation of Section~\ref{sec:rotation}. Blocks 5, 7, 9 and 11 leave the special tokens unchanged. The softmax inputs are not affected by the rotation.}
+\label{tab:ranges}
+\begin{tabular}{@{}r r rr rr@{}}
+\toprule
+ & & \multicolumn{2}{c}{Original} & \multicolumn{2}{c}{Rotated} \\ \cmidrule(lr){3-4}\cmidrule(l){5-6}
+Block & Softmax input & Special & Picture & Special & Picture \\ \midrule
+0 & 2{,}220{,}000 & 43 & 32 & 8 & 7 \\
+1 & 108 & 40 & 22 & 8 & 5 \\
+2 & 24 & 219 & 18 & 44 & 4 \\
+3 & 241 & 210 & 20 & 43 & 5 \\
+4 & 96 & 252 & 20 & 55 & 5 \\
+5 & 49 & 252 & 30 & 55 & 8 \\
+6 & 36 & 623 & 30 & 143 & 7 \\
+7 & 16 & 623 & 39 & 143 & 10 \\
+8 & 24 & 617 & 48 & 152 & 13 \\
+9 & 16 & 617 & 71 & 152 & 24 \\
+10 & 18 & 1{,}199 & 121 & 201 & 32 \\
+11 & 19 & 1{,}199 & 394 & 201 & 133 \\
+\bottomrule
+\end{tabular}
+\end{table}

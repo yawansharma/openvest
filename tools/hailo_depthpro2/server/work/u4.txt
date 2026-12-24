@@ -1,0 +1,2 @@
+model_optimization_config(negative_exponent, layers={*}, rank=0)
+quantization_param([output_layer1], precision_mode=a16_w16)

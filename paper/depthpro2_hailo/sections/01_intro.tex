@@ -1,0 +1,26 @@
+\section{Introduction}
+\label{sec:intro}
+
+A person who cannot see can be helped by a device that measures how far away things are and says so in time. Electronic travel aids of this kind have been studied for decades \cite{eta}. The hard requirement is not only accuracy. The device must be light, run for hours on a battery, react within a fraction of a second, work without a network connection, and make its failures obvious. These demands push the computation onto a small accelerator worn on the body.
+
+Our own prototype is a vest with two small cameras, a Raspberry~Pi~5 with 2\,GB of memory, and a Hailo-8 accelerator. It is a research prototype. It does not replace a cane or a guide dog, and nothing in this paper should be read as evidence that it is safe to rely on.
+
+Single-camera depth networks have improved quickly. Depth Pro \cite{depthpro} showed that sharp depth in metres can be predicted from one picture without knowing the camera, and Depth Pro~2 \cite{depthpro2} extends this to video and offers a small model with 24 million parameters. The small model is attractive for a wearable device: it gives metric values, keeps thin structures such as railings and chair legs, and its size is within reach of an edge chip. It is also a poor match for that chip. Its encoder is a vision transformer \cite{vit} from the DINOv3 family \cite{dinov3}, and the Hailo-8 is designed around convolutional networks with 8-bit integer arithmetic.
+
+This paper is a full account of the port: what stopped the network from running, what made its output wrong once it ran, what repaired it, and what we tried without success. When we started, we expected the main difficulty to be speed. It was not. The first version that compiled ran at 23.8 frames per second. Its output, however, was 45\pc{} away from that of the original network on a typical picture. Almost all of the work was spent on that number.
+
+\paragraph{Contributions}
+\begin{enumerate}
+\item A set of graph rewrites that make Depth Pro~2 Small acceptable to a commercial dataflow compiler, with a check after each step that the network still computes the same function (Section~\ref{sec:graph}).
+\item A diagnosis of why plain 8-bit conversion fails for this network. Two mechanisms dominate: an extreme softmax input in the first block, and register-token outliers that set the scale for all picture tokens (Sections~\ref{sec:graph} and \ref{sec:ptq}). Keeping the special tokens in a stream of their own removes the second one without changing the mathematics.
+\item A rotation of the residual stream, in the spirit of QuaRot \cite{quarot} and SpinQuant \cite{spinquant}, in a form that survives LayerNorm's mean subtraction and adds no operation on the chip. In our imitation of the chip it lowers the typical error from 13.9\pc{} to 8.6\pc{} without any training (Section~\ref{sec:rotation}).
+\item A retraining procedure with randomised rounding errors, based on the observation that neither of the vendor's software models predicts the chip exactly (Section~\ref{sec:retrain}).
+\item An evaluation of thirteen builds on real hardware, with confidence ranges, including a case where our small test set misled us and a larger one corrected it (Section~\ref{sec:chip}).
+\item An analysis of a failure that averages hide: rounded networks whose depth map collapses completely, often in the dark for the rotated builds and rarely in ordinary light for all of them. We trace the dark case to the rotation together with calibration pictures that contain almost no darkness, and remove it by darkening one calibration picture in eight (Section~\ref{sec:dark}), and a record of negative results (Section~\ref{sec:negative}).
+\end{enumerate}
+
+\paragraph{What the errors in this paper mean}
+We have no laser scanner and no complete ground truth for our recordings. Every error reported here is the \emph{disagreement between the converted network and the original full-precision network} on the same picture. This is the right quantity for judging a port, since it isolates what the conversion broke. It says nothing about whether the original network was right. We repeat this point where it matters.
+
+\paragraph{Outline}
+Section~\ref{sec:related} reviews related work. Section~\ref{sec:setup} describes the hardware, the network, the data and the error measures. Sections~\ref{sec:graph} to \ref{sec:retrain} follow the port in the order in which it happened. Sections~\ref{sec:chip} and \ref{sec:dark} give the results on the chip. Sections~\ref{sec:negative} and \ref{sec:discussion} cover negative results, lessons and limits.

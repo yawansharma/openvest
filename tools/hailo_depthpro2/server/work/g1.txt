@@ -1,0 +1,6 @@
+pre_quantization_optimization(matmul_correction, layers={matmul*}, correction_type=zp_comp_block)
+model_optimization_config(negative_exponent, layers={*}, rank=0)
+quantization_param([output_layer1], precision_mode=a16_w16)
+post_quantization_optimization(finetune, policy=enabled, batch_size=2, dataset_size=256, epochs=4)
+quantization_param({matmul*}, precision_mode=a16_w16)
+quantization_param({softmax*}, precision_mode=a16_w16)

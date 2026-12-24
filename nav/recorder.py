@@ -13,7 +13,7 @@ QMAX = 24                       # ~50 MB of raw frames at most
 MIN_FREE_GB = 2.0
 JPEG_Q = 95
 LABELS = ("obstacle_ahead", "obstacle_left", "obstacle_right", "passing_beside", "clear_walk", "note")
-SCENARIOS = ("clear_indoor", "obstacle_ahead", "pass_beside", "mixed", "left_obstacles", "right_obstacles", "center_obstacles")
+SCENARIOS = ("clear_indoor", "obstacle_ahead", "pass_beside", "mixed", "left_obstacles", "right_obstacles", "center_obstacles", "stairs_up", "stairs_down")
 
 
 def _num(o):
@@ -228,7 +228,7 @@ button{cursor:pointer}button:disabled{opacity:.35}.row{display:flex;gap:8px;flex
 <script>
 const $=id=>document.getElementById(id);
 const LABELS={obstacle_ahead:"Obstacle ahead",obstacle_left:"Obstacle left",obstacle_right:"Obstacle right",passing_beside:"Passing beside",clear_walk:"Clear path",note:"Note"};
-$('scen').innerHTML=["clear_indoor","obstacle_ahead","pass_beside","mixed","left_obstacles","right_obstacles","center_obstacles"].map(s=>`<option>${s}</option>`).join('');
+$('scen').innerHTML=__SCENARIOS__.map(s=>`<option>${s}</option>`).join('');
 async function call(p){try{const r=await fetch('/rec/'+p);const t=await r.text();if(!r.ok)alert(t);}catch(e){alert('request failed')}tick()}
 $('bStart').onclick=()=>call('start?name='+encodeURIComponent($('name').value)+'&scenario='+$('scen').value);
 $('bPause').onclick=()=>call($('bPause').dataset.a);
@@ -266,3 +266,4 @@ function reviv(id,u){const i=$(id);i.onerror=()=>setTimeout(()=>{i.src=u+'?'+Dat
 reviv('vL','/stream/left');reviv('vO','/stream/overlay');
 tick();setInterval(tick,1000);
 </script></body></html>"""
+PAGE = PAGE.replace("__SCENARIOS__", json.dumps(list(SCENARIOS)))      # one list, so the dropdown can never offer a type the server would silently turn into "mixed"

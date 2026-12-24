@@ -1,0 +1,17 @@
+\section{Conclusion}
+\label{sec:end}
+
+A modern vision transformer for metric depth can run on a small 8-bit accelerator at 14 frames per second and stay within about 5\pc{} of the original on a typical frame. Getting there was not a matter of finding the right option in the conversion tool. It required finding the few numbers that ruin the scale for all others, giving them a place of their own, spreading what remained by a rotation, and then letting the network adapt to small random errors.
+
+Two results are as important as the final number. The first is that software models of the chip, the vendor's and our own, were good enough to find large mistakes and not good enough to choose between good candidates. Only the chip can do that, and only with enough pictures. The second is that a build which is better on average can be far worse in particular situations. Our first accurate builds collapsed in the dark. The rotation had made them sensitive to calibration pictures that contained almost no darkness, and 32 darkened pictures among the 256 were enough to repair this. Every build still fails on rare frames in good light, where a change of one grey level can make the difference. Those failures remain open. We found both by looking at the worst frames, not through any average.
+
+The next steps are a search for the cause of the rare failures in good light, new recordings at night, a comparison with measured distances, and a test of the retrained builds within the complete device.
+
+\section*{Availability}
+The released weights of Depth Pro~2 are licensed for research and non-commercial use; we do not redistribute them or files derived from them. The recordings show people and private places and are not published. \ref{app:recipes} gives all settings needed to repeat the conversion.
+
+\section*{Declaration of generative AI use}
+The software, the experiments and the text of this article were produced with substantial help from an AI assistant (Claude, Anthropic). The authors must review and verify the content before submission and take responsibility for it.
+
+\section*{Acknowledgements}
+To be added by the authors.

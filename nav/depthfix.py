@@ -21,6 +21,7 @@ class FixedStereoDepth(StereoDepth):
         if not hasattr(self, "nd"): self.nd = int(math.ceil(self.max_disp / 16.0)) * 16        # full-size matching (STEREO_SCALE=1) has no reduced grid: 80 disparities
         self.fix_want = self.fix_on = bool(fix); self.smooth_want = self.smooth_on = bool(smooth)
         self.raft = None; self.raft_want = self.raft_on = False; self.raft_error = None; self.raft_ms = 0.0; self._slow = 0     # raft = HailoRaft shared with the vest's chip (set by app.py)
+        self.dp2 = None; self.dp2_want = self.dp2_on = False; self.dp2_error = None; self.dp2_ms = 0.0      # dp2 = DepthPro2 (one-camera metric depth, nav/depthpro.py) on the same chip (set by app.py)
         self.fix_error = None; self.shift_px = 0.0; self.neg_frac = 0.0; self._hist = collections.deque(maxlen=3)
         self.has_wls = hasattr(cv2, "ximgproc") and hasattr(cv2.ximgproc, "createDisparityWLSFilter")
         self._m = {}; self._pool2 = ThreadPoolExecutor(2)
@@ -58,21 +59,38 @@ class FixedStereoDepth(StereoDepth):
         l, r = self.rectify(left_bgr, right_bgr); h = self.y1 - self.y0; PT = (448 - h) // 2        # same padding as tools/hailo_raft/pi_raft.py (RAFT's InputPadder)
         pad = lambda im: cv2.copyMakeBorder(cv2.cvtColor(im[self.y0:self.y1], cv2.COLOR_BGR2RGB), PT, 448 - h - PT, 8, 8, cv2.BORDER_REPLICATE)
         t = time.perf_counter(); d = self.raft.disparity(pad(l), pad(r))[PT:PT + h, 8:8 + l.shape[1]]; ms = (time.perf_counter() - t) * 1000
-        self.raft_ms = ms; self._slow = self._slow + 1 if ms > 1500 else 0
-        if self._slow >= 3: raise RuntimeError(f"too slow ({ms:.0f} ms per frame): the chip is busy")
+        self.raft_ms = ms
         disp = np.where((d > 1.0) & (d < self.max_disp - 3.0), d, np.nan).astype(np.float32)
         self.fusion = None; self.dbg = None; depth = np.full(self.size[::-1], np.nan, np.float32)
         with np.errstate(divide="ignore", invalid="ignore"): depth[self.y0:self.y1] = self.f * self.B / disp
         self.rect_right = r
         return depth, l
 
+    def _compute_dp2(self, left_bgr, right_bgr):
+        """Depth Pro 2 on the Hailo-8: metric depth from the left picture alone. The right picture is only rectified for the debugging views."""
+        import time
+        l, r = self.rectify(left_bgr, right_bgr); self.rect_right = r; self.fusion = None; self.dbg = None
+        t = time.perf_counter(); inv = self.dp2.inverse(l); self.dp2_ms = (time.perf_counter() - t) * 1000
+        k = self.f / self.size[0]; inv = cv2.resize(inv, self.size, interpolation=cv2.INTER_LINEAR)[self.y0:self.y1]
+        depth = np.full(self.size[::-1], np.nan, np.float32); far = self.f * self.B                         # farther than stereo can see (1 px disparity) = "no value", as with RAFT
+        with np.errstate(divide="ignore", invalid="ignore"): depth[self.y0:self.y1] = np.where(inv > k / far, k / inv, np.nan)
+        return depth, l
+
     def compute(self, left_bgr, right_bgr, rel=None):
+        if self.dp2_want != self.dp2_on:                                            # applied between frames, like RAFT below
+            self.dp2_on = self.dp2_want and self.dp2 is not None; self.tf.reset(); self._hist.clear(); self.shift_px = 0.0; self.neg_frac = 0.0
+        if self.dp2_on:
+            try: self.dp2_error = None; self.raft_on = False; return self._compute_dp2(left_bgr, right_bgr)
+            except Exception as e:                      # NO silent switch: no depth this frame, so the watchdog says "Depth unreliable"; tried again on the next frame
+                self.dp2_error = f"{type(e).__name__}: {e}"; l, r = self.rectify(left_bgr, right_bgr); self.rect_right = r; self.fusion = None; self.dbg = None
+                return np.full(self.size[::-1], np.nan, np.float32), l
         if self.raft_want != self.raft_on:                                          # applied between frames, never from the web thread mid-frame
             self.raft_on = self.raft_want and self.raft is not None; self.tf.reset(); self._hist.clear(); self.shift_px = 0.0; self.neg_frac = 0.0
         if self.raft_on:
-            try: return self._compute_raft(left_bgr, right_bgr)
-            except Exception as e:                      # fail loudly AND safely: the SGBM path from this frame on
-                self.raft_error = f"{type(e).__name__}: {e}"; self.raft_want = self.raft_on = False; self.tf.reset(); self._slow = 0
+            try: self.raft_error = None; return self._compute_raft(left_bgr, right_bgr)
+            except Exception as e:                      # NO silent switch to another matcher: this frame has no depth, so the watchdog says "Depth unreliable" (spoken + pulse); RAFT is tried again on the next frame
+                self.raft_error = f"{type(e).__name__}: {e}"; l, r = self.rectify(left_bgr, right_bgr); self.rect_right = r; self.fusion = None; self.dbg = None
+                return np.full(self.size[::-1], np.nan, np.float32), l
         return self._compute_stereo(left_bgr, right_bgr, rel)
 
     def _compute_stereo(self, left_bgr, right_bgr, rel=None):

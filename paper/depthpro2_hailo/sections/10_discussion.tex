@@ -1,0 +1,56 @@
+\section{Discussion}
+\label{sec:discussion}
+
+\subsection{Which steps mattered}
+Table~\ref{tab:steps} condenses the port into its main steps. The rows from the chip are directly comparable with each other. The rows above them come from the emulator and other pictures and show only the order of magnitude.
+
+\begin{table}[t]
+\centering\small
+\caption{The main steps and their typical error. E8: emulator, 8 quick-check pictures. E48: emulator, Test-48. C292: chip, Test-292.}
+\label{tab:steps}
+\begin{tabularx}{\linewidth}{@{}X l r@{}}
+\toprule
+Step & Measured on & Typical (\%) \\ \midrule
+Default conversion & E8 & 45 \\
+Transformer settings & E8 & 36 \\
+16-bit additions & E8 & 17 \\
+\quad the same recipe on unseen pictures & E48 & 20.3 \\
+Special tokens in their own stream & E48 & 15.1 \\
+Rescaling, 256 calibration pictures (\ptq{}) & E48 & 11.9 \\ \midrule
+\ptq{} & C292 & 9.5 \\
+Rotation without retraining (\rot{}) & C292 & 7.2 \\
+Retraining without rotation (\rt{}) & C292 & 6.9 \\
+Rotation, then gentle retraining (\rro{}) & C292 & 5.4 \\
+\quad the same, dark pictures in calibration (\rcal{}) & C292 & 5.5 \\
+\quad the same, dark pictures in retraining too (\rdo{}) & C292 & 5.3 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+If we had to do it again, we would work in this order: (1)~rewrite for the compiler and check each step against the original; (2)~measure the largest value at every point of the network, separately for special tokens and picture tokens; (3)~separate groups of values with different sizes into different tensors, since this is free; (4)~rotate; (5)~retrain gently against randomised rounding; (6)~calibrate with pictures that include the extremes, above all darkness; (7)~test on the chip, early and with many pictures, including dark ones and slightly altered copies of the same picture. Trying options of the conversion tool would come last. We did it first, and it took the most time for the least return.
+
+\subsection{Which build to use}
+We would use one of the builds calibrated with dark pictures. They are as close to the original in ordinary light as the best earlier builds of the same speed, they place fewer close pixels too far away than \rt{}, and they hold in the dark without any correction of the input. Among the three, \rdo{} has the best numbers: 5.3\pc{} typical error, and 18\pc{} of the pixels within 1.5\,m more than a quarter too far away. Its lead over \rcal{} is within the noise, and we chose it after looking at the results of all three. \rcal{} has nearly the same quality without the additional retraining, which makes it the better starting point for anyone who repeats this work. None of these builds is ready for use without supervision, since all of them fail on rare frames in good light.
+
+\subsection{How general is this?}
+The outliers in special tokens are a known property of large vision transformers \cite{registers,massive}, and separating them needs only that one can edit the graph. We expect it to help for other networks with registers on other chips with one scale per tensor. The rotation needs only LayerNorm and linear layers around the residual stream, and is therefore applicable to most vision transformers. The softmax input of 2.2 million may be particular to these weights. All of this is expectation; we have tested one network, in one size, on one chip.
+
+Kim et al.\ \cite{regcache} arrive from the other side: they add prefix tokens so that picture tokens are free of outliers. The two ideas fit together. Their tokens would still share a tensor with the picture on a chip like ours, and a separate stream would let them do their work there.
+
+\subsection{How far from the vendor's own results?}
+The vendor reports for the small version of Depth Anything~V2 an error that grows from 0.15 to 0.16 after conversion, and for DeiT-S a drop in accuracy from 78.2 to 77.0\pc{} \cite{modelzoo}. Such numbers look much better than ours, but they measure something else. They compare each network with \emph{labels}, where a change in the output may as well go in the right direction as in the wrong one, and where the labels allow a scale to be fitted or only the best class to count. We measure every deviation from the original, and in metres. We cannot say how our builds would score on a labelled benchmark, because we have not run one.
+
+\subsection{Threats to validity}
+\begin{itemize}
+\item \textbf{No true distances.} Agreement with the original network is an upper bound on what the port can deliver, not evidence of correct depth. If the original is wrong about a glass door, a perfect port is wrong about it too.
+\item \textbf{Narrow set of places.} All recordings come from one device, one camera and a small number of buildings and paths. Validation and Test-292 share five recordings. The calibration set touches all recordings.
+\item \textbf{Relative error at one resolution.} At $256\times192$ pixels, thin or distant objects may be missing in the original output already.
+\item \textbf{Few close objects.} Only 36 of 292 frames contain a useful number of pixels within 1.5\,m. The statements about close range are the least certain and, for the application, the most important.
+\item \textbf{Many comparisons.} We tried dozens of recipes and runs on the same small sets. Some small gains reported along the way are likely to be luck. We base conclusions only on differences that survived the larger chip test.
+\item \textbf{The dark test.} Most real dark frames come from recordings that also supplied training and calibration pictures, and there are only 33 of them. The dark pictures used for calibration are artificial. We have not yet tested the builds on a new night walk.
+\item \textbf{One seed for most runs.} Only the rotated network was trained with two rotation seeds, once with and once without dark pictures. Within each pair the typical errors agree within the resolution of our test, but the share of close pixels placed too far away differs a good deal in the second pair (36 against 18\pc{}).
+\end{itemize}
+
+\subsection{Safety}
+\label{sec:safety}
+This work ends at the depth map. It contains no trial with blind participants, and no claim about safety follows from it. Before such a trial, at least the following would be needed: true distances measured with an independent instrument, above all within 1.5\,m; a test of dark scenes on the device itself; a check that notices a meaningless depth map in good light, where our comparison of neighbouring frames caught 10 of 14; a supervisor outside the main process that gives a clear signal on failure; and a study design made with orientation and mobility specialists and with blind people themselves. The device is meant as an addition to the cane, not a substitute.

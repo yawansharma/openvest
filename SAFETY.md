@@ -18,7 +18,9 @@ OpenVest is an **unfinished research prototype** for a wearable obstacle-warning
 | Far trees, glare | Far things read as near: false alarms | Open problem. |
 | Very close objects (< 0.41 m) | Not matched, so no beep | Not covered. |
 | Objects at head height | Seen by the camera only if inside its view and the lane | Elevation timbre cue exists; untested with users. |
-| Slow frame rate (5–6 fps full size) and Bluetooth delay (100–250 ms) | Under 1–2 seconds of warning at walking pace at 1 m range | Open problem. |
+| Warning delay: slow frames (RAFT about 2 fps) and Bluetooth delay (100–250 ms) | Short warning time at walking pace at 1 m range | Depth Pro 2 is much faster; end-to-end delay with it has not been reported here. |
+| Depth Pro 2 (one camera) misreads a scene | Rare frames are badly wrong: false alarms or missed obstacles | Open problem. Not yet tested on a walk or against true distances. |
+| The AI chip fails | On 2026-12-22 the vest froze **silently**: the watchdog is a thread in the same process | **Open problem.** A monitor in a separate process is proposed, not built. |
 | Weak power supply | Undervoltage, throttling, reboots | The watchdog warns; use a proper supply. |
 | Earbuds not reconnected after reboot | No audio | Reconnect manually. |
 

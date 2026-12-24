@@ -1,0 +1,45 @@
+\documentclass[preprint,12pt]{elsarticle}
+\usepackage[a4paper,margin=2.6cm]{geometry}
+\usepackage{amsmath,amssymb,booktabs,graphicx,xcolor,array,tabularx,microtype,url,enumitem,placeins}
+\usepackage[font=footnotesize,skip=5pt]{caption}
+\usepackage{pgfplots,tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,calc}
+\usepgfplotslibrary{groupplots}
+\pgfplotsset{compat=1.17}
+\usepackage[hidelinks]{hyperref}
+\definecolor{cA}{HTML}{257DE0}\definecolor{cB}{HTML}{F47230}\definecolor{cC}{HTML}{00B894}
+\definecolor{ink}{HTML}{191919}\definecolor{mut}{HTML}{666666}\definecolor{gridc}{HTML}{E4E4E4}
+\pgfplotsset{every axis/.append style={axis line style={mut},tick style={mut},tick label style={font=\footnotesize,color=ink},label style={font=\small,color=ink},
+  grid style={gridc,line width=.4pt},axis x line*=bottom,axis y line*=left,legend style={draw=none,fill=none,font=\footnotesize,cells={anchor=west}},title style={font=\small}}}
+\newcommand{\ptq}{\textsc{Ptq}}\newcommand{\ptqw}{\textsc{Ptq-16}}\newcommand{\rt}{\textsc{Rt}}\newcommand{\rra}{\textsc{RotRt-a}}
+\newcommand{\rrz}{\textsc{RotRt-0}}\newcommand{\rro}{\textsc{RotRt-1}}\newcommand{\rrh}{\textsc{RotRt-0h}}\newcommand{\rrc}{\textsc{RotRt-0hc}}\newcommand{\rrw}{\textsc{RotRt-W}}
+\newcommand{\rot}{\textsc{Rot}}\newcommand{\rcal}{\textsc{RotRt-1-DarkCal}}\newcommand{\rdz}{\textsc{RotRt-0-DarkRt}}\newcommand{\rdo}{\textsc{RotRt-1-DarkRt}}
+\newcommand{\pc}{\,\%}
+\renewcommand{\topfraction}{.9}\renewcommand{\bottomfraction}{.6}\renewcommand{\textfraction}{.08}\renewcommand{\floatpagefraction}{.75}\setcounter{topnumber}{3}\setcounter{totalnumber}{4}
+\setlist{itemsep=2pt,topsep=4pt}
+\journal{a journal to be chosen by the authors}
+\begin{document}
+\begin{frontmatter}
+\title{Porting Depth Pro 2 to the Hailo-8: graph rewriting, register-token outliers, rotation and rounding-aware retraining of a vision-transformer depth network for an 8-bit edge accelerator}
+\author[a]{Author names to be added}
+\affiliation[a]{organization={Affiliation to be added}}
+\input{sections/00_abstract}
+\end{frontmatter}
+\input{sections/01_intro}
+\input{sections/02_related}
+\input{sections/03_setup}
+\input{sections/04_graph}
+\input{sections/05_ptq}
+\input{sections/06_retrain}
+\input{sections/07_chip}
+\FloatBarrier
+\input{sections/08_dark}
+\FloatBarrier
+\input{sections/09_negative}
+\input{sections/10_discussion}
+\input{sections/11_end}
+\bibliographystyle{elsarticle-num}
+\bibliography{refs}
+\appendix
+\input{sections/12_appendix}
+\end{document}

@@ -1,0 +1,3 @@
+quantization_param([deconv1, deconv2], precision_mode=a16_w16)
+quantization_param(output_layer1, precision_mode=a16_w16)
+pre_quantization_optimization(matmul_equalization, layers={matmul*}, policy=disabled)
